@@ -690,3 +690,178 @@ describe("New verified plain-HTTPS Saudi sources", () => {
     assert.ok(badScraper.runErrors.some((e) => e.includes("_embedded.results")));
   });
 });
+
+describe("QA audit scraper regressions", () => {
+  it("bounds-checks decodeHtmlEntities without throwing or emitting NUL and excludes English word 'hail' from SAUDI_TEXT_MARKERS", async () => {
+    const { decodeHtmlEntities, hasSaudiMarker } = await import("../src/scrapers/base.js");
+    assert.equal(decodeHtmlEntities("EV &#99999999; &#x110000; &#xD800; &#0; charger"), "EV &#99999999; &#x110000; &#xD800; &#0; charger");
+    assert.ok(!decodeHtmlEntities("A&#0;B").includes("\u0000"));
+    assert.equal(decodeHtmlEntities("EV &#65; &#x2019; &amp;"), "EV A \u2019 &");
+
+    assert.equal(hasSaudiMarker("Hail storm damage repair, Kenya"), false);
+    assert.equal(hasSaudiMarker("Ha'il municipality EV chargers"), true);
+    assert.equal(hasSaudiMarker("Hail Region electricity upgrade"), true);
+  });
+
+  it("strips HTML in TendersOnTimeScraper.parseRecord and trims IDs before dedup in TendersInfo/TendersOnTime/KSAGate", async () => {
+    const tot = new TendersOnTimeScraper();
+    const parsed = tot.parseRecord({
+      ID: " TOT-1 ",
+      Tender_Summery: "<p>EV <b>Charging</b> &amp; Stations</p>",
+      Bid_Deadline_1: "2027-01-15",
+      detlink: "tender/ev-1",
+      Description: "<div>Fast <i>DC</i> &amp; AC chargers</div>",
+      Country_Name: "Saudi Arabia",
+    });
+    assert.ok(parsed);
+    assert.equal(parsed.title, "EV Charging & Stations");
+    assert.equal(parsed.description, "Fast DC & AC chargers");
+
+    const totRes = await tot.scrape({
+      sleepImpl: async () => {},
+      fetchImpl: async (_input, init) => {
+        const page = Number(String(init?.body ?? "").split("startpage=")[1]);
+        if (page === 1) {
+          return new Response(
+            JSON.stringify({
+              tenderDetails: [
+                { ID: " TOT-DUP ", Tender_Summery: "EV charger supply", Country_Name: "Saudi Arabia" },
+                { ID: "TOT-DUP", Tender_Summery: "EV charger supply", Country_Name: "Saudi Arabia" },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ tenderDetails: [] }), { status: 200 });
+      },
+    });
+    assert.equal(totRes.length, 1);
+
+    const ti = new TendersInfoScraper();
+    const tiRes = await ti.scrape({
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            recordsTotal: 2,
+            data: [
+              { site_tender_id: " TI-DUP ", region_name: "Saudi Arabia", short_desc: "EV charger supply" },
+              { site_tender_id: "TI-DUP", region_name: "Saudi Arabia", short_desc: "EV charger supply" },
+            ],
+          }),
+          { status: 200 },
+        ),
+    });
+    assert.equal(tiRes.length, 1);
+
+    const ksa = new KSAGateScraper();
+    const row = [
+      "KSA-DUP",
+      "Riyadh",
+      "Energy",
+      "Gov",
+      "شواحن سيارات كهربائية",
+      "EV Chargers",
+      "",
+      "",
+      "",
+      "",
+      "2026-12-18",
+      "2027-01-10",
+      "EV",
+    ];
+    const ksaRes = await ksa.scrape({
+      fetchImpl: async () => new Response(JSON.stringify({ records: [row, [...row]] }), { status: 200 }),
+    });
+    assert.equal(ksaRes.length, 1);
+  });
+
+  it("paginates SamGovScraper beyond 25 results and deduplicates across pages", async () => {
+    const requestedPages: number[] = [];
+    const scraper = new SamGovScraper();
+
+    const makeOpp = (idx: number) => ({
+      _id: `opp-${idx}`,
+      solicitationNumber: `SOL-${idx}`,
+      title: `EV Charger Solicitation ${idx}`,
+      type: { value: "Solicitation" },
+      publishDate: "2026-12-18T10:00:00Z",
+      responseDate: "2027-01-20T10:00:00Z",
+      organizationHierarchy: [{ name: "US EMBASSY RIYADH" }],
+    });
+
+    const tenders = await scraper.scrape({
+      fetchImpl: async (input) => {
+        const page = Number(new URL(String(input)).searchParams.get("page"));
+        requestedPages.push(page);
+        if (page === 0) {
+          return new Response(
+            JSON.stringify({
+              _embedded: { results: Array.from({ length: 25 }, (_, i) => makeOpp(i)) },
+              page: { size: 25, totalElements: 30, totalPages: 2, number: 0 },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            _embedded: {
+              // Include overlap opp-24 from page 0 + 5 new items
+              results: [makeOpp(24), ...Array.from({ length: 5 }, (_, i) => makeOpp(25 + i))],
+            },
+            page: { size: 25, totalElements: 30, totalPages: 2, number: 1 },
+          }),
+          { status: 200 },
+        );
+      },
+    });
+
+    assert.deepEqual(requestedPages, [0, 1]);
+    assert.equal(tenders.length, 30);
+  });
+
+  it("does not halt EtimadScraper on a single out-of-order old record and ignores empty x-rate-limit-remaining", async () => {
+    const now = new Date("2026-12-19T12:00:00Z");
+    const slept: number[] = [];
+    const fetchedPages: number[] = [];
+    const scraper = new EtimadScraper();
+    scraper.normalBreatherMs = 300;
+
+    const tenders = await scraper.scrape({
+      now: () => now,
+      sleepImpl: async (ms) => {
+        slept.push(ms);
+      },
+      fetchImpl: async (input) => {
+        const page = Number(new URL(String(input)).searchParams.get("PageNumber"));
+        fetchedPages.push(page);
+        if (page === 1) {
+          // One out-of-order old record (150h ago) mixed with fresh records (2h ago) + empty rate limit header
+          return new Response(
+            JSON.stringify({
+              data: [makeEtimadRec(now, 101, 2), makeEtimadRec(now, 102, 150), makeEtimadRec(now, 103, 5)],
+            }),
+            { status: 200, headers: { "x-rate-limit-remaining": "" } },
+          );
+        }
+        if (page === 2) {
+          return new Response(
+            JSON.stringify({
+              data: [makeEtimadRec(now, 104, 10)],
+            }),
+            { status: 200, headers: { "x-rate-limit-remaining": "   " } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            data: [makeEtimadRec(now, 105, 120), makeEtimadRec(now, 106, 130)],
+          }),
+          { status: 200 },
+        );
+      },
+    });
+
+    assert.deepEqual(fetchedPages, [1, 2, 3]);
+    assert.ok(tenders.some((t) => t.refNumber === "104"), "Expected page 2 tender after out-of-order old record on page 1");
+    assert.deepEqual(slept, [300, 300], `Empty x-rate-limit-remaining must not trigger 60s sleep, got ${JSON.stringify(slept)}`);
+  });
+});

@@ -101,4 +101,47 @@ describe("keywords business classification", () => {
     assert.equal(result.matched, true);
     assert.equal(result.company, "Both");
   });
+
+  it("rejects non-EV regulatory approvals, SEC certification, and CPO tenders while keeping them with EV context", () => {
+    const nonEv: [string, string][] = [
+      ["Hospital construction and municipal regulatory approvals", "Civil and architectural works."],
+      ["SEC certified switchgear and panel upgrade for hospital", "Medium voltage distribution."],
+      ["SEC certification consulting for industrial warehouse", "Electrical compliance audit."],
+      ["CPO advisory services for corporate procurement transformation", "Chief Procurement Officer training."],
+      ["CPO consultation and regulatory approval for procurement department", "Enterprise sourcing."],
+    ];
+    for (const [title, desc] of nonEv) {
+      const result = matchTender(title, desc);
+      assert.equal(result.matched, false, `Expected reject for: ${title} (got ${JSON.stringify(result)})`);
+    }
+
+    const withEv = matchTender("SEC certified EV charger installation and CPO setup", "Public charging rollout.");
+    assert.equal(withEv.matched, true);
+    assert.equal(withEv.company, "Climatech");
+  });
+
+  it("blocks drone, forklift, and phone charging stations from self-bypassing negative rules", () => {
+    const nonVehicleChargers: [string, string][] = [
+      ["Supply of drone charging station for perimeter surveillance", "Autonomous UAV docking pads."],
+      ["Supply of forklift charging station for logistics warehouse", "Material handling bay."],
+      ["Airport phone charger and charging station kiosk", "Passenger lounge amenities."],
+      ["توريد محطة شحن جوال وشاحن جوال لصالات الانتظار", "خدمات الركاب"],
+    ];
+    for (const [title, desc] of nonVehicleChargers) {
+      const result = matchTender(title, desc);
+      assert.equal(result.matched, false, `Expected reject for: ${title} (got ${JSON.stringify(result)})`);
+    }
+  });
+
+  it("does not allow evsSimple cleared by evsSupplyNegative to override shared negative keywords", () => {
+    // Triggers evsSimple ("ev service") + evsSupplyNegative ("electrical materials", no vehicle anchor -> evsHits cleared)
+    // plus generalEv ("electric car" — wait, "electric car" has no vehicle anchor in evsVehicleAnchors!) and shared negative ("substation").
+    // Since evsHits was cleared by evsSupplyNegative, evsSimple must NOT trigger hasClearMatch to override "substation".
+    const result = matchTender(
+      "EV service electrical materials and substation cable laying for electric car display",
+      "Circuit breakers and breaker panel supply.",
+    );
+    assert.equal(result.matched, false, `Expected shared_negative reject, got ${JSON.stringify(result)}`);
+    assert.equal(result.rejectReason, "shared_negative");
+  });
 });

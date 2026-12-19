@@ -125,4 +125,36 @@ describe("dates", () => {
     assert.equal(isNewTender(null, 168, now), true);
     assert.equal(isClosingSoon(null, 30, now), true);
   });
+
+  it("rejects Hijri years on month-name dates and parses YMD AM/PM, ص/م, and Arabic weekday/comma variants", () => {
+    for (const hijri of ["15 May 1447", "15 مايو 1447", "May 15, 1447", "15-May-1447 هـ"]) {
+      assert.equal(parseDate(hijri), null, `Expected Hijri month-name date to return null: ${hijri}`);
+    }
+
+    const ymdPm = parseDate("2026-06-14 03:45 PM");
+    assert.ok(ymdPm);
+    assert.equal(formatKsaIso(ymdPm), "2026-06-14T15:45:00+03:00");
+
+    const ymdArPm = parseDate("2026-06-14 03:45 م");
+    assert.ok(ymdArPm);
+    assert.equal(formatKsaIso(ymdArPm), "2026-06-14T15:45:00+03:00");
+
+    const ymdArAm = parseDate("2026-06-14 08:30 ص");
+    assert.ok(ymdArAm);
+    assert.equal(formatKsaIso(ymdArAm), "2026-06-14T08:30:00+03:00");
+
+    assert.equal(parseDate("2026-06-14 13:00 PM"), null);
+
+    for (const arDate of [
+      "الإثنين 15 مايو 2026",
+      "الإثنين، 15 مايو 2026",
+      "الاحد 15 مايو 2026",
+      "الاربعاء، 15 مايو 2026",
+      "الجمعه، 15 مايو 2026",
+    ]) {
+      const parsed = parseDate(arDate);
+      assert.ok(parsed, `Expected Arabic weekday date to parse: ${arDate}`);
+      assert.equal(formatKsaDate(parsed), "2026-05-15");
+    }
+  });
 });

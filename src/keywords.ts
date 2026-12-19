@@ -42,11 +42,12 @@ const AR_PREFIX = "(?<![\\u0621-\\u064A])(?:[وفبلك]?(?:ال|لل)|[وفبل
 // Endings that turn a keyword into another word: شاحنات / شاحنة are trucks, not chargers.
 const AR_NOT_ENDING: Record<string, string> = { شاحن: "ات|ه" };
 
-// Words that tie a charging phrase to vehicles or charging sites (Layer 3 override).
+// Words that tie a charging phrase to vehicles or EV-specific charging sites (Layer 3 override).
+// Keep generic "charging station" / "محطة شحن" out so drone/forklift/phone charging stations cannot self-override negative rules.
 export const EV_CONTEXT: readonly string[] = [
   "ev", "evs", "evse", "electric vehicle", "electric car", "electric bus", "electric truck", "vehicle", "car",
-  "charging station", "charging hub", "charge point", "chargepoint", "wallbox", "parking",
-  "سيار", "مركب", "حافلات", "شاحنات كهربائيه", "محطه شحن", "محطات شحن", "نقاط شحن", "مواقف",
+  "charging hub", "charge point", "chargepoint", "wallbox", "parking",
+  "سيار", "مركب", "حافلات", "شاحنات كهربائيه", "مواقف",
 ];
 
 function escapeRegex(value: string): string {
@@ -324,7 +325,7 @@ export function matchTender(title: string, description = "", rules: KeywordRules
   const climatechSimple = rules.climatechSimple.findHits(combined, hasAr, hasEn);
   let climatechHits = [...climatechSimple, ...rules.climatechCompound.findHits(combined, hasAr, hasEn)];
 
-  const evsSimple = rules.evsSimple.findHits(combined, hasAr, hasEn);
+  let evsSimple = rules.evsSimple.findHits(combined, hasAr, hasEn);
   const evsCompound =
     rules.evsEvAnchors.anyMatch(combined, hasAr, hasEn) && rules.evsScopeAnchors.anyMatch(combined, hasAr, hasEn)
       ? rules.evsCompound.findHits(combined, hasAr, hasEn)
@@ -338,6 +339,7 @@ export function matchTender(title: string, description = "", rules: KeywordRules
     !rules.evsVehicleAnchors.anyMatch(combined, hasAr, hasEn)
   ) {
     evsHits = [];
+    evsSimple = [];
     evsRejectReason = "evs_supply_negative";
   }
 
@@ -358,7 +360,8 @@ export function matchTender(title: string, description = "", rules: KeywordRules
   // A clear EV/charging simple phrase plus vehicle/site context overrides negative words so
   // large charging hubs with transformers or substations are kept, while phone/laptop chargers stay out.
   const hasClearMatch =
-    (climatechSimple.length > 0 || evsSimple.length > 0) && rules.evContext.anyMatch(combined, hasAr, hasEn);
+    (climatechSimple.length > 0 || (evsHits.length > 0 && evsSimple.length > 0)) &&
+    rules.evContext.anyMatch(combined, hasAr, hasEn);
   if (!hasClearMatch && rules.negative.anyMatch(combined, hasAr, hasEn)) {
     return {
       matched: false,

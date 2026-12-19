@@ -111,6 +111,7 @@ export class TendersInfoScraper extends BaseScraper {
         logger: log,
         fetchImpl: ctx.fetchImpl,
         sleepImpl: ctx.sleepImpl,
+        signal: ctx.signal,
       });
       return JSON.parse(response.text) as TendersInfoPageResponse;
     } catch (err) {
@@ -134,13 +135,18 @@ export class TendersInfoScraper extends BaseScraper {
     }
 
     const firstHasRows = firstPage !== null && Array.isArray(firstPage.data) && firstPage.data.length > 0;
-    if (totalPages > 1 && firstHasRows) {
+    if (totalPages > 1 && firstHasRows && !ctx.signal?.aborted) {
       const remainingNums = Array.from({ length: totalPages - 1 }, (_, idx) => idx + 2);
-      const rest = await runWithConcurrency(remainingNums, this.maxConcurrency, async (pageNum) => ({
-        pageNum,
-        data: await this.fetchPage(pageNum, ctx),
-      }));
-      pages.push(...rest);
+      const rest = await runWithConcurrency(
+        remainingNums,
+        this.maxConcurrency,
+        async (pageNum) => ({
+          pageNum,
+          data: await this.fetchPage(pageNum, ctx),
+        }),
+        ctx.signal,
+      );
+      pages.push(...rest.filter((entry): entry is { pageNum: number; data: TendersInfoPageResponse | null } => Boolean(entry)));
     }
 
     const tenders: Tender[] = [];
@@ -151,7 +157,7 @@ export class TendersInfoScraper extends BaseScraper {
       for (const raw of data.data) {
         if (!raw || typeof raw !== "object") continue;
         const record = raw as TendersInfoRecord;
-        const tenderId = String(record.site_tender_id ?? "");
+        const tenderId = String(record.site_tender_id ?? "").trim();
         if (tenderId && seenIds.has(tenderId)) continue;
         if (tenderId) seenIds.add(tenderId);
 

@@ -87,28 +87,35 @@ export class NextBidSaScraper extends BaseScraper {
 
   async scrape(ctx: ScraperContext = {}): Promise<Tender[]> {
     const log = ctx.logger ?? this.log();
-    const pageResults = await runWithConcurrency(this.sectors, this.maxConcurrency, async (sector) => {
-      const url = `${this.baseUrl}/en/intelligence/tenders/${sector}`;
-      try {
-        const response = await safeFetchText(url, {
-          allowedHosts: ["nextbidsa.com", "www.nextbidsa.com"],
-          headers: { Accept: "text/html,application/xhtml+xml,*/*;q=0.8" },
-          timeoutMs: 15_000,
-          logger: log,
-          fetchImpl: ctx.fetchImpl,
-          sleepImpl: ctx.sleepImpl,
-        });
-        return this.parseSectorPage(response.text, sector);
-      } catch (err) {
-        log.error(`Failed to fetch NextBidSA sector ${sector}: ${String(err)}`);
-        this.recordRunError(`Failed to fetch NextBidSA sector ${sector}`, err);
-        return [] as Tender[];
-      }
-    });
+    const pageResults = await runWithConcurrency(
+      this.sectors,
+      this.maxConcurrency,
+      async (sector) => {
+        const url = `${this.baseUrl}/en/intelligence/tenders/${sector}`;
+        try {
+          const response = await safeFetchText(url, {
+            allowedHosts: ["nextbidsa.com", "www.nextbidsa.com"],
+            headers: { Accept: "text/html,application/xhtml+xml,*/*;q=0.8" },
+            timeoutMs: 15_000,
+            logger: log,
+            fetchImpl: ctx.fetchImpl,
+            sleepImpl: ctx.sleepImpl,
+            signal: ctx.signal,
+          });
+          return this.parseSectorPage(response.text, sector);
+        } catch (err) {
+          log.error(`Failed to fetch NextBidSA sector ${sector}: ${String(err)}`);
+          this.recordRunError(`Failed to fetch NextBidSA sector ${sector}`, err);
+          return [] as Tender[];
+        }
+      },
+      ctx.signal,
+    );
 
     const tenders: Tender[] = [];
     const seen = new Set<string>();
     for (const batch of pageResults) {
+      if (!batch) continue;
       for (const tender of batch) {
         const key = tender.refNumber || tender.link;
         if (seen.has(key)) continue;

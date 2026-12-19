@@ -31,10 +31,19 @@ export function configureLogging(outputDir: string, level: LogLevel = "INFO"): L
   closeLogging();
   defaultSink.level = level;
   defaultSink.silent = false;
-  defaultSink.fileStream = fs.createWriteStream(path.join(outputDir, "tender_monitor.log"), {
+  const stream = fs.createWriteStream(path.join(outputDir, "tender_monitor.log"), {
     flags: "a",
     encoding: "utf8",
   });
+  stream.on("error", (err) => {
+    if (defaultSink.fileStream === stream) {
+      defaultSink.fileStream = undefined;
+    }
+    if (!defaultSink.silent) {
+      process.stderr.write(`${new Date().toISOString()} [ERROR] logger: Log file write failed: ${err.message}\n`);
+    }
+  });
+  defaultSink.fileStream = stream;
   return defaultSink;
 }
 

@@ -94,17 +94,19 @@ export class DedupStore {
       const stmt = db.prepare(
         "INSERT OR IGNORE INTO seen (hash, site, title, ref_number, first_seen) VALUES (?, ?, ?, ?, ?)",
       );
+      let inserted = 0;
       db.exec("BEGIN");
       try {
         for (const [site, title, refNumber] of items) {
-          stmt.run(makeTenderHash(site, title, refNumber), site, title.trim(), refNumber.trim(), nowIso);
+          const info = stmt.run(makeTenderHash(site, title, refNumber), site, title.trim(), refNumber.trim(), nowIso);
+          inserted += Number(info.changes);
         }
         db.exec("COMMIT");
       } catch (err) {
         db.exec("ROLLBACK");
         throw err;
       }
-      return items.length;
+      return inserted;
     });
   }
 

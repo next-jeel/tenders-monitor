@@ -54,13 +54,19 @@ jobs:
           npm ci --prefer-offline --no-audit --no-fund
           npm run build
 
-      - name: Restore dedup database
+      - name: Restore dedup database and master CSV
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: output/seen_tenders.db
+          path: |
+            output/seen_tenders.db
+            output/all_tenders.csv
           key: seen-tenders-${{ github.run_id }}
           restore-keys: |
             seen-tenders-
+
+      - name: Purge expired dedup records
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.telegram_test }}
+        run: npm start -- --purge
 
       - name: Restore the CRM feed
         if: ${{ github.event_name != 'workflow_dispatch' || !inputs.telegram_test }}
@@ -68,9 +74,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p feed
-          auth_header="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-          if git -c "http.https://github.com/.extraheader=${auth_header}" fetch --depth=1 origin tender-feed; then
-            git show FETCH_HEAD:tenders.json > feed/tenders.json || rm -f feed/tenders.json
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+          export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          remote_head="$(git ls-remote --heads origin refs/heads/tender-feed)"
+          if [ -n "$remote_head" ]; then
+            git fetch --depth=1 origin tender-feed
+            git show FETCH_HEAD:tenders.json > feed/tenders.json
+          else
+            echo "tender-feed branch does not exist yet; starting a fresh feed"
           fi
 
       - name: Run monitor
@@ -79,7 +91,7 @@ jobs:
 
       - name: Publish the CRM feed
         # the CRM (crm.climch.com) reads tenders.json from the tender-feed branch
-        if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || !inputs.telegram_test) && hashFiles('feed/tenders.json') != '' }}
+        if: ${{ success() && (github.event_name != 'workflow_dispatch' || !inputs.telegram_test) && hashFiles('feed/tenders.json') != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -90,8 +102,10 @@ jobs:
           git add tenders.json
           git -c user.name="tender-monitor" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             commit -q -m "Tender feed $(date -u +%Y-%m-%dT%H:%MZ)"
-          auth_header="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-          git -c "http.https://github.com/.extraheader=${auth_header}" push -q -f "https://github.com/${GITHUB_REPOSITORY}.git" HEAD:tender-feed
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+          export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git push -q -f "https://github.com/${GITHUB_REPOSITORY}.git" HEAD:tender-feed
 
       - name: Send Telegram smoke test
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.telegram_test }}
@@ -101,11 +115,13 @@ jobs:
         if: always()
         run: npm start -- --ensure-db
 
-      - name: Save dedup database
+      - name: Save dedup database and master CSV
         if: always()
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: output/seen_tenders.db
+          path: |
+            output/seen_tenders.db
+            output/all_tenders.csv
           key: seen-tenders-${{ github.run_id }}
 
       - name: Upload run artifacts

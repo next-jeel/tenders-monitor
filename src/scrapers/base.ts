@@ -15,17 +15,21 @@ const NAMED_ENTITIES: Record<string, string> = {
 };
 const HTML_ENTITY_RE = /&(#x[0-9a-f]+|#\d+|[a-z]+);/gi;
 
+function isValidCodePoint(code: number): boolean {
+  return Number.isInteger(code) && code >= 1 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff);
+}
+
 export function decodeHtmlEntities(input: string): string {
   if (!input.includes("&")) return input;
   return input.replace(HTML_ENTITY_RE, (full, body: string) => {
     const lower = body.toLowerCase();
     if (lower.startsWith("#x")) {
       const code = Number.parseInt(lower.slice(2), 16);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : full;
+      return isValidCodePoint(code) ? String.fromCodePoint(code) : full;
     }
     if (lower.startsWith("#")) {
       const code = Number.parseInt(lower.slice(1), 10);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : full;
+      return isValidCodePoint(code) ? String.fromCodePoint(code) : full;
     }
     return NAMED_ENTITIES[lower] ?? full;
   });
@@ -67,8 +71,9 @@ export const SAUDI_TEXT_MARKERS: readonly string[] = [
   "jazan",
   "jizan",
   "najran",
-  "hail",
   "ha'il",
+  "hail region",
+  "hail province",
   "taif",
 ];
 
@@ -86,6 +91,7 @@ export interface ScraperContext {
   sleepImpl?: (ms: number) => Promise<void>;
   now?: () => Date;
   logger?: Logger;
+  signal?: AbortSignal;
 }
 
 export abstract class BaseScraper {

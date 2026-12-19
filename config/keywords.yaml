@@ -82,7 +82,6 @@ climatech:
     - smart charging
     - supercharger
     # Operator / management
-    - cpo
     - charge point operator
     - cpo services
     - cpo operations
@@ -91,10 +90,6 @@ climatech:
     - charge point management system
     - ocpp
     - ocpi
-    # Regulation
-    - sec certified
-    - sec certification
-    - regulatory approvals
     # Maintenance of chargers
     - charger maintenance
     # Broader
@@ -144,26 +139,32 @@ climatech:
     - keyword: site preparation
       context: [charger, ev, charging, شحن]
     - keyword: consultation
-      context: [charger, ev, charging, charge point, cpms, cpo, شحن, شاحن]
+      context: [charger, ev, charging, charge point, charge point operator, cpms, evse, شحن, شاحن]
     - keyword: solution design
-      context: [charger, ev, charging, charge point, cpms, cpo, شحن, شاحن]
+      context: [charger, ev, charging, charge point, charge point operator, cpms, evse, شحن, شاحن]
     - keyword: site assessment
-      context: [charger, ev, charging, charge point, cpms, cpo, شحن, شاحن]
+      context: [charger, ev, charging, charge point, charge point operator, cpms, evse, شحن, شاحن]
     - keyword: site survey
-      context: [charger, ev, charging, charge point, cpms, cpo, شحن, شاحن]
+      context: [charger, ev, charging, charge point, charge point operator, cpms, evse, شحن, شاحن]
     - keyword: civil works
-      context: [charger, ev, charging, charge point, cpms, cpo, شحن, شاحن]
+      context: [charger, ev, charging, charge point, charge point operator, cpms, evse, شحن, شاحن]
     - keyword: regulatory approval
-      context: [charger, ev, charging, charge point, cpms, cpo, شحن, شاحن]
+      context: [charger, ev, charging, charge point, charge point operator, cpms, evse, شحن, شاحن]
     - keyword: regulatory compliance
-      context: [charger, ev, charging, charge point, cpms, cpo, شحن, شاحن]
+      context: [charger, ev, charging, charge point, charge point operator, cpms, evse, شحن, شاحن]
     - keyword: location sourcing
-      context: [charger, ev, charging, charge point, cpms, cpo, شحن, شاحن]
+      context: [charger, ev, charging, charge point, charge point operator, cpms, evse, شحن, شاحن]
     - keyword: revenue sharing
-      context: [charger, ev, charging, charge point, cpms, cpo, شحن, شاحن]
+      context: [charger, ev, charging, charge point, charge point operator, cpms, evse, شحن, شاحن]
     - keyword: partnership
-      context: [charger, ev, charging, charge point, cpms, cpo, شحن, شاحن]
+      context: [charger, ev, charging, charge point, charge point operator, cpms, evse, شحن, شاحن]
     # Moved from simple — too generic without EV context
+    - keyword: cpo
+      context: [charger, ev, charging, charge point, cpms, evse, ocpp, ocpi, electric vehicle, شحن, شاحن]
+    - keyword: sec certified
+      context: [charger, ev, charging, charge point, cpms, evse, electric vehicle, شحن, شاحن]
+    - keyword: sec certification
+      context: [charger, ev, charging, charge point, cpms, evse, electric vehicle, شحن, شاحن]
     - keyword: battery charger
       context: [ev, electric vehicle, charging station, محطة شحن]
     - keyword: battery charging
@@ -183,19 +184,19 @@ climatech:
     - keyword: تجهيز الموقع          # site preparation
       context: [شحن, شاحن, ev, charger]
     - keyword: استشارات
-      context: [شحن, شاحن, charger, ev, charging, cpms, cpo]
+      context: [شحن, شاحن, charger, ev, charging, cpms, charge point operator]
     - keyword: تصميم الحلول
-      context: [شحن, شاحن, charger, ev, charging, cpms, cpo]
+      context: [شحن, شاحن, charger, ev, charging, cpms, charge point operator]
     - keyword: تقييم الموقع
-      context: [شحن, شاحن, charger, ev, charging, cpms, cpo]
+      context: [شحن, شاحن, charger, ev, charging, cpms, charge point operator]
     - keyword: مسح الموقع
-      context: [شحن, شاحن, charger, ev, charging, cpms, cpo]
+      context: [شحن, شاحن, charger, ev, charging, cpms, charge point operator]
     - keyword: أعمال مدنية
-      context: [شحن, شاحن, charger, ev, charging, cpms, cpo]
+      context: [شحن, شاحن, charger, ev, charging, cpms, charge point operator]
     - keyword: موافقات تنظيمية
-      context: [شحن, شاحن, charger, ev, charging, cpms, cpo]
+      context: [شحن, شاحن, charger, ev, charging, cpms, charge point operator]
     - keyword: مشاركة الإيرادات
-      context: [شحن, شاحن, charger, ev, charging, cpms, cpo]
+      context: [شحن, شاحن, charger, ev, charging, cpms, charge point operator]
     # Moved from simple — SEC regulates all electrical work, not just EV
     - keyword: هيئة تنظيم الكهرباء   # SEC (electricity regulator)
       context: [شحن, شاحن, charger, ev, charging]

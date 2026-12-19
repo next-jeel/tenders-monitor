@@ -309,4 +309,218 @@ describe("pipeline filtering, CSV, concurrency, and execution lifecycle", () => 
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("deduplicates intra-run duplicates, handles out-of-range HTML entities, computes daysLeft against effectiveClose, and keeps feed untouched on dry-run", async () => {
+    const now = new Date("2026-12-19T09:00:00Z"); // 2026-12-19 12:00 KSA
+    const dup = evTender("DUP-1", {
+      title: "EV charger &#99999999; installation",
+      closeDate: new Date("2026-12-19T21:00:00Z"), // 2026-12-20 00:00 KSA -> effectiveClose 23:59:59 KSA (36h away)
+    });
+    const fourDay = evTender("DAYS-4", {
+      title: "EV charging station rollout",
+      closeDate: new Date("2026-12-22T21:00:00Z"), // 2026-12-23 00:00 KSA -> effectiveClose 4.5d away
+    });
+
+    const { matched, diagnostics } = partitionTenders([dup, { ...dup }, fourDay], { useDedup: true, now });
+    assert.equal(matched.length, 2, "Intra-run duplicate should be deduplicated");
+    assert.equal(diagnostics.rejectCounts.get("Etimad")?.get("dedup"), 1);
+    assert.equal(matched[0]!.daysLeft, 1, "Date-only close tomorrow must have daysLeft === 1");
+    assert.equal(matched[1]!.daysLeft, 4, "Date-only close in 4.5d must have daysLeft === 4");
+
+    // --dry-run must NOT overwrite an existing feed/tenders.json
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dry-feed-"));
+    try {
+      const feedPath = path.join(tmpDir, "feed", "tenders.json");
+      fs.mkdirSync(path.dirname(feedPath), { recursive: true });
+      const sentinel = '{"version":1,"sentinel":true}\n';
+      fs.writeFileSync(feedPath, sentinel, "utf8");
+
+      const summary = await executeRun(
+        {
+          outputDir: tmpDir,
+          seenDbPath: path.join(tmpDir, "seen.db"),
+          logLevel: "ERROR",
+          runWindowHours: 720,
+          closeWindowDays: 365,
+          disabledScrapers: new Set(),
+          telegramEnabled: false,
+          dryRun: true,
+          feedPath,
+        },
+        {
+          now,
+          scraperRunner: async () => ({
+            tenders: [fourDay],
+            stats: [{ site: "Etimad", rawCount: 1, elapsedSeconds: 0.1, error: "", fatal: false, disabled: false }],
+          }),
+        },
+      );
+      assert.equal(fs.readFileSync(feedPath, "utf8"), sentinel, "dry-run must not overwrite feed/tenders.json");
+      assert.equal(summary.feed?.written, false);
+      assert.equal(summary.errors.length, 0);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("allows --telegram-test with TENDER_DRY_RUN=true, guards daily-monitor.yml feed/token hygiene, and handles logger stream errors", async () => {
+    const settings = settingsFromArgs(parseCliArgs(["--telegram-test"]), { TENDER_DRY_RUN: "true" });
+    assert.equal(settings.telegramEnabled, true);
+
+    const workflow = fs.readFileSync(path.join(PROJECT_ROOT, ".github", "workflows", "daily-monitor.yml"), "utf8");
+    assert.ok(workflow.includes("git ls-remote --heads"), "Restore step must check git ls-remote --heads");
+    assert.ok(!workflow.includes("if git -c"), "Restore step must not swallow git fetch errors");
+    assert.ok(!workflow.includes("extraheader=${auth_header}"), "GH_TOKEN must not be passed in git -c CLI argv");
+    assert.ok(workflow.includes("GIT_CONFIG_KEY_0"), "Must pass git auth header via GIT_CONFIG_* env vars");
+    assert.ok(workflow.includes("success()"), "Publish step must require success()");
+    assert.ok(workflow.includes("--purge"), "Workflow must purge old dedup records");
+    assert.ok(workflow.includes("output/all_tenders.csv"), "Workflow must cache/preserve all_tenders.csv");
+
+    const { closeLogging, configureLogging } = await import("../src/logger.js");
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "log-err-"));
+    try {
+      const sink = configureLogging(tmpDir, "ERROR");
+      sink.silent = true;
+      assert.ok(sink.fileStream);
+      assert.ok(sink.fileStream.listenerCount("error") > 0, "WriteStream must have an error listener");
+      sink.fileStream.emit("error", new Error("ENOSPC simulated"));
+      assert.equal(sink.fileStream, undefined);
+    } finally {
+      closeLogging();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("aborts timed-out scrapers via AbortSignal while preserving partial Etimad pages, marks partially delivered Telegram chunks, and returns non-zero exit codes on total failure", async () => {
+    // 1) Cooperative scraper (real EtimadScraper) stops cleanly on AbortSignal and keeps page 1 results.
+    const { EtimadScraper } = await import("../src/scrapers/etimad.js");
+    const etimad = new EtimadScraper();
+    etimad.normalBreatherMs = 5000;
+    const now = new Date("2026-12-19T12:00:00Z");
+    const stamp = new Date(now.getTime() - 3600_000 + 3 * 3600_000).toISOString().slice(0, 19);
+    let abortedSeen = false;
+
+    const { tenders: partialTenders, stats: partialStats } = await runScrapers([etimad], {
+      timeoutMs: 80,
+      ctx: {
+        now: () => now,
+        fetchImpl: async (input, init) => {
+          init?.signal?.addEventListener("abort", () => {
+            abortedSeen = true;
+          });
+          const page = Number(new URL(String(input)).searchParams.get("PageNumber"));
+          if (page === 1) {
+            return new Response(
+              JSON.stringify({
+                data: [
+                  {
+                    tenderId: 1,
+                    tenderIdString: "id1==",
+                    referenceNumber: "ETM-PARTIAL-1",
+                    tenderName: "EV charging stations page 1",
+                    submitionDate: stamp,
+                    lastOfferPresentationDate: "0001-01-01T00:00:00",
+                  },
+                ],
+              }),
+              { status: 200 },
+            );
+          }
+          // Page 2 hangs until aborted
+          return await new Promise<Response>((_, reject) => {
+            init?.signal?.addEventListener("abort", () => reject(init.signal?.reason ?? new Error("Aborted")), {
+              once: true,
+            });
+          });
+        },
+      },
+    });
+    assert.equal(partialTenders.length, 1, "Should preserve page-1 tenders on timeout");
+    assert.equal(partialTenders[0]!.refNumber, "ETM-PARTIAL-1");
+    assert.equal(partialStats[0]!.fatal, false);
+    assert.ok(partialStats[0]!.error.includes("timed out"));
+    assert.equal(abortedSeen, false); // aborted during breather sleep before page 2 even starts
+
+    // 2) Partial Telegram delivery marks delivered tenders as seen while deferring failed chunk tenders.
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "partial-tg-"));
+    try {
+      const dbPath = path.join(tmpDir, "seen.db");
+      const t1 = evTender("TG-1", { title: "EV charger station Alpha" });
+      const t2 = evTender("TG-2", { title: "EV charger station Beta" });
+      const settings: RuntimeSettings = {
+        outputDir: tmpDir,
+        seenDbPath: dbPath,
+        logLevel: "ERROR",
+        runWindowHours: 720,
+        closeWindowDays: 365,
+        disabledScrapers: new Set(),
+        telegramEnabled: true,
+        dryRun: false,
+        feedPath: null,
+      };
+      const summary = await executeRun(settings, {
+        now,
+        scraperRunner: async () => ({
+          tenders: [t1, t2],
+          stats: [{ site: "Etimad", rawCount: 2, elapsedSeconds: 0.1, error: "", fatal: false, disabled: false }],
+        }),
+        telegramSender: async (rows) => ({
+          allSent: false,
+          sentCount: 1,
+          totalChunks: 2,
+          deliveredTenders: [rows[0]!],
+        }),
+      });
+      assert.equal(summary.totals.dedup_marked, 1);
+      assert.equal(summary.telegram.sent, false);
+      assert.ok(summary.errors.some((e) => e.includes("Telegram")));
+      const store = new DedupStore(dbPath);
+      assert.equal(store.isSeen("Etimad", t1.title, t1.refNumber), true);
+      assert.equal(store.isSeen("Etimad", t2.title, t2.refNumber), false);
+
+      // 3) determineExitCode returns 1 on Telegram failure, feed failure, or total scraper failure, and 0 on healthy/partial runs.
+      const { determineExitCode } = await import("../src/cli.js");
+      assert.equal(determineExitCode(summary, settings), 1);
+
+      const okSummary = {
+        ...summary,
+        telegram: { ...summary.telegram, sent: true },
+      };
+      assert.equal(determineExitCode(okSummary, settings), 0);
+
+      const feedFailSettings = { ...settings, telegramEnabled: false, feedPath: path.join(tmpDir, "feed.json") };
+      assert.equal(determineExitCode({ ...okSummary, feed: { path: feedFailSettings.feedPath, written: false } }, feedFailSettings), 1);
+
+      const allFailSummary = {
+        ...okSummary,
+        scrapers: [
+          {
+            site: "Etimad",
+            status: "failed" as const,
+            disabled: false,
+            raw_count: 0,
+            matched_count: 0,
+            rejected_count: 0,
+            elapsed_seconds: 0.1,
+            error: "boom",
+            fatal: true,
+          },
+          {
+            site: "TenderSA",
+            status: "disabled" as const,
+            disabled: true,
+            raw_count: 0,
+            matched_count: 0,
+            rejected_count: 0,
+            elapsed_seconds: 0,
+            error: "",
+            fatal: false,
+          },
+        ],
+      };
+      assert.equal(determineExitCode(allFailSummary, { ...settings, telegramEnabled: false }), 1);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

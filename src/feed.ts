@@ -1,8 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { formatKsaIso } from "./dates.js";
+import { makeTenderHash } from "./dedup.js";
 import type { Logger } from "./logger.js";
 import type { FeedPayload, FeedSource, FeedTender, Tender, TenderRow } from "./models.js";
+import { stripHtml } from "./scrapers/base.js";
 
 export const FEED_VERSION = 1 as const;
 export const KEEP_DAYS = 60;
@@ -10,32 +12,51 @@ export const CLOSED_GRACE_DAYS = 3;
 
 const ETIMAD_EXTRA_STRING_KEYS = ["tender_type", "questions_by", "opens", "branch"] as const;
 const HTTPS_URL_RE = /^https:\/\/[^\s]+$/;
+const QTY_TAG_RE = /##[^#]*##/g;
+const MULTI_COMMA_RE = /\s*,\s*,+/g;
+const WS_RE = /\s+/g;
 
-export function tenderKey(site: string, refNumber: string, link: string): string {
-  return `${site}:${(refNumber || link || "").trim()}`.slice(0, 300);
+function cleanFeedText(raw: unknown, maxLen: number): string {
+  const cleaned = stripHtml(raw)
+    .replace(QTY_TAG_RE, "")
+    .replace(MULTI_COMMA_RE, ",")
+    .replace(WS_RE, " ")
+    .trim();
+  return cleaned.slice(0, maxLen);
+}
+
+export function tenderKey(site: string, refNumber: string, link: string, titleFallback = ""): string {
+  const trimmedRef = refNumber.trim();
+  const trimmedLink = link.trim();
+  const id =
+    trimmedRef ||
+    trimmedLink ||
+    (titleFallback.trim() ? `hash:${makeTenderHash(site, titleFallback, "")}` : "");
+  return `${site}:${id}`.slice(0, 300);
 }
 
 export function buildFeedEntry(row: TenderRow, now: Date, rawOverride?: Tender): FeedTender {
   const source = rawOverride ?? row.source;
   const extra = source?.rawData ?? {};
-  const rawRef = source?.refNumber || (row.refNumber === "N/A" ? "" : row.refNumber);
-  const titleSrc = source?.title ?? row.title;
-  const descSrc = source?.description ?? row.description ?? "";
-  const safeLink = HTTPS_URL_RE.test(row.link) ? row.link : "";
+  const rawRef = (source?.refNumber || (row.refNumber === "N/A" ? "" : row.refNumber)).trim();
+  const title = cleanFeedText(source?.title ?? row.title, 500);
+  const description = cleanFeedText(source?.description ?? row.description ?? "", 500);
+  const trimmedLink = row.link.trim();
+  const safeLink = HTTPS_URL_RE.test(trimmedLink) ? trimmedLink : "";
 
   const entry: FeedTender = {
-    key: tenderKey(row.site, rawRef, safeLink),
+    key: tenderKey(row.site, rawRef, safeLink, title),
     site: row.site,
     ref: rawRef,
-    title: titleSrc.replace(/\s+/g, " ").trim().slice(0, 500),
+    title,
     link: safeLink,
     published: source?.publishDate ? formatKsaIso(source.publishDate) : "",
     closes: source?.closeDate ? formatKsaIso(source.closeDate) : "",
     company: row.companyMatch,
     keywords: row.matchedKeywords,
-    agency: String(extra.agency ?? "").slice(0, 200),
-    activity: String(extra.activity ?? "").slice(0, 200),
-    description: descSrc.slice(0, 500),
+    agency: cleanFeedText(extra.agency ?? "", 200),
+    activity: cleanFeedText(extra.activity ?? "", 200),
+    description,
     first_seen: formatKsaIso(now),
   };
 
@@ -72,7 +93,8 @@ export function mergeFeed(
   }
   for (const item of current) {
     const old = merged.get(item.key);
-    merged.set(item.key, old ? { ...item, first_seen: old.first_seen || item.first_seen } : item);
+    const preservedFirstSeen = old && parseIsoMs(old.first_seen) !== null ? old.first_seen : item.first_seen;
+    merged.set(item.key, old ? { ...item, first_seen: preservedFirstSeen } : item);
   }
 
   const minFirstSeenMs = now.getTime() - KEEP_DAYS * 24 * 3600 * 1000;
@@ -82,6 +104,7 @@ export function mergeFeed(
   for (const item of merged.values()) {
     const firstMs = parseIsoMs(item.first_seen);
     const closesMs = parseIsoMs(item.closes);
+    if (firstMs === null && closesMs === null) continue;
     if (firstMs !== null && firstMs < minFirstSeenMs) continue;
     if (closesMs !== null && closesMs < minClosesMs) continue;
     kept.push(item);

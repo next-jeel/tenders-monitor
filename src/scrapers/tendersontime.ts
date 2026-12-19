@@ -30,11 +30,11 @@ export class TendersOnTimeScraper extends BaseScraper {
   retryMaxDelayMs = 10_000;
 
   parseRecord(record: TendersOnTimeRecord): Tender | null {
-    const title = String(record.Tender_Summery ?? "").trim();
+    const title = stripHtml(record.Tender_Summery);
     if (!title || title.length < 5) return null;
 
     const refNumber = String(record.ID ?? "").trim();
-    const closeDateRaw = String(record.Bid_Deadline_1 ?? "").trim();
+    const closeDateRaw = stripHtml(record.Bid_Deadline_1);
     const link = this.buildSourceUrl(String(record.detlink ?? ""));
 
     return {
@@ -46,7 +46,7 @@ export class TendersOnTimeScraper extends BaseScraper {
       publishDateRaw: "",
       closeDateRaw,
       link,
-      description: String(record.Description ?? ""),
+      description: stripHtml(record.Description),
       rawData: {},
     };
   }
@@ -119,6 +119,7 @@ export class TendersOnTimeScraper extends BaseScraper {
       logger: ctx.logger ?? this.log(),
       fetchImpl: ctx.fetchImpl,
       sleepImpl: ctx.sleepImpl,
+      signal: ctx.signal,
     });
     return JSON.parse(response.text);
   }
@@ -133,6 +134,7 @@ export class TendersOnTimeScraper extends BaseScraper {
       logger: ctx.logger ?? this.log(),
       fetchImpl: ctx.fetchImpl,
       sleepImpl: ctx.sleepImpl,
+      signal: ctx.signal,
     });
     return response.text;
   }
@@ -150,7 +152,7 @@ export class TendersOnTimeScraper extends BaseScraper {
       const country = String(record.Country_Name ?? "").toLowerCase();
       if (country && !country.includes("saudi")) continue;
 
-      const tenderId = String(record.ID ?? "");
+      const tenderId = String(record.ID ?? "").trim();
       if (tenderId && seenIds.has(tenderId)) continue;
       if (tenderId) seenIds.add(tenderId);
 
@@ -190,6 +192,7 @@ export class TendersOnTimeScraper extends BaseScraper {
     }
 
     for (let batchStart = 2; batchStart <= this.maxPages; batchStart += this.maxConcurrency) {
+      if (ctx.signal?.aborted) break;
       const batchPages: number[] = [];
       for (let p = batchStart; p < batchStart + this.maxConcurrency && p <= this.maxPages; p += 1) {
         batchPages.push(p);

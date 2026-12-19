@@ -23,6 +23,15 @@ export class SamGovScraper extends BaseScraper {
   readonly allowedHosts = ["sam.gov", "www.sam.gov"] as const;
   readonly apiUrl =
     "https://sam.gov/api/prod/sgs/v1/search/?index=opp&page=0&sort=-modifiedDate&size=25&mode=search&is_active=true&pop_country=SAU";
+  pageSize = 25;
+  maxPages = 10;
+
+  buildPageUrl(page: number): string {
+    const parsed = new URL(this.apiUrl);
+    parsed.searchParams.set("page", String(page));
+    parsed.searchParams.set("size", String(this.pageSize));
+    return parsed.toString();
+  }
 
   parseOpportunity(item: SamGovOpportunity): Tender | null {
     const id = String(item._id ?? "").trim();
@@ -60,36 +69,68 @@ export class SamGovScraper extends BaseScraper {
 
   async scrape(ctx: ScraperContext = {}): Promise<Tender[]> {
     const log = ctx.logger ?? this.log();
-    try {
-      const response = await safeFetchText(this.apiUrl, {
-        allowedHosts: this.allowedHosts,
-        headers: { Accept: "application/hal+json, application/json, */*" },
-        timeoutMs: 15_000,
-        logger: log,
-        fetchImpl: ctx.fetchImpl,
-        sleepImpl: ctx.sleepImpl,
-      });
+    const tenders: Tender[] = [];
+    const seen = new Set<string>();
 
-      const parsed = JSON.parse(response.text) as { _embedded?: { results?: unknown } };
-      const results = parsed?._embedded?.results;
-      if (!Array.isArray(results)) {
-        this.recordRunError("SAMGov API payload missing _embedded.results array");
-        return [];
+    for (let page = 0; page < this.maxPages; page += 1) {
+      if (ctx.signal?.aborted) {
+        this.recordRunError(`SAMGov stopped at page ${page}`, ctx.signal.reason ?? new Error("Aborted"));
+        break;
       }
 
-      const tenders: Tender[] = [];
-      for (const raw of results) {
-        if (!raw || typeof raw !== "object") continue;
-        const tender = this.parseOpportunity(raw as SamGovOpportunity);
-        if (tender) tenders.push(tender);
-      }
+      try {
+        const response = await safeFetchText(this.buildPageUrl(page), {
+          allowedHosts: this.allowedHosts,
+          headers: { Accept: "application/hal+json, application/json, */*" },
+          timeoutMs: 15_000,
+          logger: log,
+          fetchImpl: ctx.fetchImpl,
+          sleepImpl: ctx.sleepImpl,
+          signal: ctx.signal,
+        });
 
-      log.info(`SAMGov total: ${tenders.length} active Saudi solicitations scraped`);
-      return tenders;
-    } catch (err) {
-      log.error(`Failed to scrape SAMGov API: ${String(err)}`);
-      this.recordRunError("Failed to scrape SAMGov API", err);
-      return [];
+        const parsed = JSON.parse(response.text) as {
+          _embedded?: { results?: unknown };
+          page?: { totalPages?: unknown; totalElements?: unknown; size?: unknown };
+        };
+        const results = parsed?._embedded?.results;
+        if (!Array.isArray(results)) {
+          this.recordRunError("SAMGov API payload missing _embedded.results array");
+          break;
+        }
+
+        for (const raw of results) {
+          if (!raw || typeof raw !== "object") continue;
+          const opp = raw as SamGovOpportunity;
+          const oppId = String(opp._id ?? "").trim();
+          const tender = this.parseOpportunity(opp);
+          if (!tender) continue;
+          const dedupKey = oppId || tender.refNumber || tender.link;
+          if (seen.has(dedupKey)) continue;
+          seen.add(dedupKey);
+          tenders.push(tender);
+        }
+
+        if (results.length === 0) break;
+        const totalPages = Number(parsed?.page?.totalPages);
+        if (Number.isFinite(totalPages) && totalPages >= 0) {
+          if (page + 1 >= totalPages) break;
+          continue;
+        }
+        const totalElements = Number(parsed?.page?.totalElements);
+        if (Number.isFinite(totalElements) && totalElements >= 0) {
+          if ((page + 1) * this.pageSize >= totalElements) break;
+          continue;
+        }
+        if (results.length < this.pageSize) break;
+      } catch (err) {
+        log.error(`Failed to scrape SAMGov API (page ${page}): ${String(err)}`);
+        this.recordRunError(`Failed to scrape SAMGov API (page ${page})`, err);
+        break;
+      }
     }
+
+    log.info(`SAMGov total: ${tenders.length} active Saudi solicitations scraped`);
+    return tenders;
   }
 }
