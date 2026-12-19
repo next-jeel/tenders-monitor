@@ -129,6 +129,7 @@ export class TendersaScraper extends BaseScraper {
         logger: log,
         fetchImpl: ctx.fetchImpl,
         sleepImpl: ctx.sleepImpl,
+        signal: ctx.signal,
       });
 
       const tenders = this.parsePage(response.text, now);

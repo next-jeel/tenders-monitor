@@ -24,12 +24,14 @@ import {
 import { availableScraperNames, buildScrapers } from "./scrapers/index.js";
 import { decodeHtmlEntities, type BaseScraper, type ScraperContext } from "./scrapers/base.js";
 import {
-  sendTelegramAlert,
+  sendTelegramAlertDetailed,
   sendTelegramTestMessage,
   telegramCredentialsConfigured,
+  type TelegramDeliveryResult,
 } from "./telegram.js";
 
 const DEFAULT_SCRAPER_TIMEOUT_MS = 180_000;
+const TIMEOUT_UNWIND_GRACE_MS = 25;
 const HTML_TAG_RE = /<[^>]+>/g;
 const QTY_TAG_RE = /##[^#]*##/g;
 const MULTI_COMMA_RE = /\s*,\s*,+/g;
@@ -84,16 +86,54 @@ export function cleanTitle(raw: string, maxLen = 120): string {
   return text;
 }
 
-async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
-  if (timeoutMs <= 0) return promise;
+async function withTimeout<T>(
+  run: (signal: AbortSignal) => Promise<T>,
+  timeoutMs: number,
+  label: string,
+  outerSignal?: AbortSignal,
+): Promise<{ value: T; timedOut: boolean }> {
+  const controller = new AbortController();
+  const onOuterAbort = (): void => {
+    controller.abort(outerSignal?.reason ?? new Error(`${label} aborted`));
+  };
+  if (outerSignal) {
+    if (outerSignal.aborted) {
+      onOuterAbort();
+    } else {
+      outerSignal.addEventListener("abort", onOuterAbort, { once: true });
+    }
+  }
+
+  let timedOut = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let graceTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const taskPromise = run(controller.signal);
+  if (timeoutMs <= 0) {
+    try {
+      return { value: await taskPromise, timedOut: false };
+    } finally {
+      outerSignal?.removeEventListener("abort", onOuterAbort);
+    }
+  }
+
   const timeoutPromise = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
+    timer = setTimeout(() => {
+      timedOut = true;
+      const timeoutErr = new Error(`${label} timed out after ${timeoutMs}ms`);
+      controller.abort(timeoutErr);
+      // Allow cooperative scrapers (e.g. Etimad) a brief tick to unwind and return already-scraped pages.
+      graceTimer = setTimeout(() => reject(timeoutErr), TIMEOUT_UNWIND_GRACE_MS);
+    }, timeoutMs);
   });
+
   try {
-    return await Promise.race([promise, timeoutPromise]);
+    const value = await Promise.race([taskPromise, timeoutPromise]);
+    return { value, timedOut };
   } finally {
     if (timer) clearTimeout(timer);
+    if (graceTimer) clearTimeout(graceTimer);
+    outerSignal?.removeEventListener("abort", onOuterAbort);
   }
 }
 
@@ -115,10 +155,22 @@ async function runSingleScraper(
 
   try {
     scraper.resetRunErrors();
-    const tenders = await withTimeout(scraper.scrape(ctx), timeoutMs, scraper.siteName);
+    const { value: tenders, timedOut } = await withTimeout(
+      (signal) => scraper.scrape({ ...ctx, signal }),
+      timeoutMs,
+      scraper.siteName,
+      ctx.signal,
+    );
     stats.rawCount = tenders.length;
     const errors = [...scraper.runErrors];
-    if (tenders.length === 0 && errors.length === 0) {
+    if (timedOut) {
+      if (!errors.some((e) => /timed out/i.test(e))) {
+        errors.push(`${scraper.siteName} timed out after ${timeoutMs}ms`);
+      }
+      if (tenders.length === 0) {
+        stats.fatal = true;
+      }
+    } else if (tenders.length === 0 && errors.length === 0) {
       // A site whose layout/API broke silently returns 0 rows without throwing; flag that honestly.
       errors.push(`${scraper.siteName} returned no tenders`);
     }
@@ -215,8 +267,8 @@ export function partitionTenders(
       continue;
     }
 
-    const daysLeft = tender.closeDate
-      ? Math.max(0, Math.floor((tender.closeDate.getTime() - now.getTime()) / (24 * 3600 * 1000)))
+    const daysLeft = effectiveClose
+      ? Math.max(0, Math.floor((effectiveClose.getTime() - now.getTime()) / (24 * 3600 * 1000)))
       : null;
 
     allOpen.push({
@@ -250,11 +302,13 @@ export function partitionTenders(
 
   for (let i = 0; i < allOpen.length; i += 1) {
     const row = allOpen[i]!;
-    if (seen.has(hashes[i]!)) {
+    const hash = hashes[i]!;
+    if (seen.has(hash)) {
       options.logger?.debug(`Already seen: ${row.site} — ${(row.dedupTitle || row.title).slice(0, 50)}`);
       recordReject(diagnostics, row.site, "dedup");
       continue;
     }
+    seen.add(hash);
     matched.push(row);
     recordMatch(diagnostics, row.site);
   }
@@ -324,7 +378,7 @@ export function buildRunSummary(params: {
 }): RunSummary {
   const errors = params.scrapeStats.filter((s) => s.error).map((s) => s.error);
   if (params.extraErrors) errors.push(...params.extraErrors);
-  if (params.settings.feedPath && !params.feedWritten && !params.mode) {
+  if (params.settings.feedPath && !params.settings.dryRun && !params.feedWritten && !params.mode) {
     errors.push("The CRM tender feed was not written");
   }
 
@@ -410,7 +464,7 @@ function logRunMetrics(
 
 export interface ExecuteRunHooks {
   scraperRunner?: (scrapers: readonly BaseScraper[]) => Promise<{ tenders: Tender[]; stats: ScraperRunStats[] }>;
-  telegramSender?: (tenders: readonly TenderRow[], dateStr: string) => Promise<boolean>;
+  telegramSender?: (tenders: readonly TenderRow[], dateStr: string) => Promise<boolean | TelegramDeliveryResult>;
   logger?: Logger;
   now?: Date;
 }
@@ -471,7 +525,7 @@ export async function executeRun(settings: RuntimeSettings, hooks: ExecuteRunHoo
 
   // CRM feed carries every currently open match (independent of Telegram dedup).
   let feedWritten = false;
-  if (settings.feedPath) {
+  if (settings.feedPath && !settings.dryRun) {
     try {
       const current = allOpen.map((row) => buildFeedEntry(row, filterNow));
       const merged = mergeFeed(readFeed(settings.feedPath, logger), current, filterNow);
@@ -487,6 +541,8 @@ export async function executeRun(settings: RuntimeSettings, hooks: ExecuteRunHoo
     } catch (err) {
       logger.error(`Writing the CRM tender feed failed: ${String(err)}`);
     }
+  } else if (settings.feedPath && settings.dryRun) {
+    logger.info("Dry run: skipping CRM tender feed write");
   }
 
   const csvPath = writeCsv(matched, dateStr, settings.outputDir, {
@@ -495,12 +551,22 @@ export async function executeRun(settings: RuntimeSettings, hooks: ExecuteRunHoo
   });
 
   let telegramSent = false;
-  const sender = hooks.telegramSender ?? ((rows, d) => sendTelegramAlert(rows, d, { logger }));
+  let deliveredTenders: readonly TenderRow[] = [];
+  const extraErrors: string[] = [];
+  const sender = hooks.telegramSender ?? ((rows, d) => sendTelegramAlertDetailed(rows, d, { logger }));
   if (settings.telegramEnabled && matched.length > 0) {
-    telegramSent = await sender(matched, dateStr);
+    const result = await sender(matched, dateStr);
+    if (typeof result === "boolean") {
+      telegramSent = result;
+      deliveredTenders = result ? matched : [];
+    } else {
+      telegramSent = result.allSent;
+      deliveredTenders = result.deliveredTenders;
+    }
     if (telegramSent) {
       logger.info("Telegram alert sent successfully");
     } else {
+      extraErrors.push("Telegram alert delivery failed");
       logger.debug("Telegram alert skipped or failed (check TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID)");
     }
   } else if (settings.telegramEnabled) {
@@ -510,17 +576,26 @@ export async function executeRun(settings: RuntimeSettings, hooks: ExecuteRunHoo
   }
 
   let dedupMarked = 0;
-  if (matched.length > 0 && !settings.dryRun && (!settings.telegramEnabled || telegramSent)) {
-    dedupMarked = dedupStore.markSeenMany(
-      matched.map((row) => [
-        row.site,
-        row.dedupTitle || row.title,
-        row.dedupRefNumber || (row.refNumber === "N/A" ? "" : row.refNumber),
-      ]),
-    );
-    logger.info(`Marked ${dedupMarked} delivered tenders as seen`);
-  } else if (matched.length > 0 && !settings.dryRun) {
-    logger.warning("Dedup marking deferred because Telegram delivery did not succeed");
+  if (matched.length > 0 && !settings.dryRun) {
+    const toMark = settings.telegramEnabled ? deliveredTenders : matched;
+    if (toMark.length > 0) {
+      dedupMarked = dedupStore.markSeenMany(
+        toMark.map((row) => [
+          row.site,
+          row.dedupTitle || row.title,
+          row.dedupRefNumber || (row.refNumber === "N/A" ? "" : row.refNumber),
+        ]),
+      );
+      if (settings.telegramEnabled && !telegramSent) {
+        logger.warning(
+          `Marked ${dedupMarked} partially delivered tenders as seen; deferred ${matched.length - toMark.length} failed tenders`,
+        );
+      } else {
+        logger.info(`Marked ${dedupMarked} delivered tenders as seen`);
+      }
+    } else {
+      logger.warning("Dedup marking deferred because Telegram delivery did not succeed");
+    }
   }
 
   const summary = buildRunSummary({
@@ -532,6 +607,7 @@ export async function executeRun(settings: RuntimeSettings, hooks: ExecuteRunHoo
     telegramSent,
     dedupMarked,
     feedWritten,
+    extraErrors,
   });
   const summaryPath = writeRunSummary(summary, settings.outputDir, logger);
 

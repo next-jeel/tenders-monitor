@@ -69,27 +69,34 @@ export class GlobalTendersScraper extends BaseScraper {
 
   async scrape(ctx: ScraperContext = {}): Promise<Tender[]> {
     const log = ctx.logger ?? this.log();
-    const pageResults = await runWithConcurrency(this.listingUrls, this.maxConcurrency, async (url) => {
-      try {
-        const response = await safeFetchText(url, {
-          allowedHosts: this.allowedHosts,
-          headers: { Accept: "text/html,application/xhtml+xml,*/*;q=0.8" },
-          timeoutMs: 15_000,
-          logger: log,
-          fetchImpl: ctx.fetchImpl,
-          sleepImpl: ctx.sleepImpl,
-        });
-        return this.parsePage(response.text);
-      } catch (err) {
-        log.error(`Failed to fetch GlobalTenders ${url}: ${String(err)}`);
-        this.recordRunError(`Failed to fetch GlobalTenders ${url}`, err);
-        return [] as Tender[];
-      }
-    });
+    const pageResults = await runWithConcurrency(
+      this.listingUrls,
+      this.maxConcurrency,
+      async (url) => {
+        try {
+          const response = await safeFetchText(url, {
+            allowedHosts: this.allowedHosts,
+            headers: { Accept: "text/html,application/xhtml+xml,*/*;q=0.8" },
+            timeoutMs: 15_000,
+            logger: log,
+            fetchImpl: ctx.fetchImpl,
+            sleepImpl: ctx.sleepImpl,
+            signal: ctx.signal,
+          });
+          return this.parsePage(response.text);
+        } catch (err) {
+          log.error(`Failed to fetch GlobalTenders ${url}: ${String(err)}`);
+          this.recordRunError(`Failed to fetch GlobalTenders ${url}`, err);
+          return [] as Tender[];
+        }
+      },
+      ctx.signal,
+    );
 
     const tenders: Tender[] = [];
     const seen = new Set<string>();
     for (const batch of pageResults) {
+      if (!batch) continue;
       for (const tender of batch) {
         const key = tender.refNumber || tender.link || tender.title;
         if (seen.has(key)) continue;

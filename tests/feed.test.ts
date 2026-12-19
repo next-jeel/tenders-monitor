@@ -370,4 +370,60 @@ describe("climatech-crm tender-feed v1 contract", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("avoids key collisions on empty/whitespace refs, strips HTML/QTY tokens from feed entries, and prunes corrupt prior items", () => {
+    const now = new Date("2026-12-19T12:00:00Z");
+
+    // Whitespace ref falls back to link; blank ref + blank link produces distinct hash keys per title.
+    const wsRefTender = makeTender("   ", {
+      site: "KSATendersGate",
+      title: "EV charger tender 1",
+      link: "https://ksatendersgate.com/tenders.html?q=1",
+    }, now);
+    const blankA = makeTender("", {
+      site: "KSATendersGate",
+      title: "EV charger tender Alpha",
+      link: "",
+    }, now);
+    const blankB = makeTender("  ", {
+      site: "KSATendersGate",
+      title: "EV charger tender Beta",
+      link: "  ",
+    }, now);
+    const htmlTender = makeTender("TOT-HTML", {
+      site: "TendersOnTime",
+      title: "<p>Supply of <b>EV &amp; DC</b> chargers ##QTY 10##</p>",
+      description: "<div>Install &amp; commission <b>fast chargers</b> ##QTY 5##</div>",
+    }, now);
+
+    const { allOpen } = partitionTenders([wsRefTender, blankA, blankB, htmlTender], { useDedup: false, now });
+    const entries = allOpen.map((row) => buildFeedEntry(row, now));
+
+    assert.equal(entries[0]!.ref, "");
+    assert.equal(entries[0]!.key, "KSATendersGate:https://ksatendersgate.com/tenders.html?q=1");
+    assert.notEqual(entries[1]!.key, "KSATendersGate:");
+    assert.notEqual(entries[2]!.key, "KSATendersGate:");
+    assert.notEqual(entries[1]!.key, entries[2]!.key);
+
+    assert.equal(entries[3]!.title, "Supply of EV & DC chargers");
+    assert.equal(entries[3]!.description, "Install & commission fast chargers");
+
+    // mergeFeed must prune prior entries with empty/invalid first_seen AND empty closes.
+    const corruptPrior: FeedTender[] = [
+      {
+        ...entries[0]!,
+        key: "corrupt-empty",
+        first_seen: "",
+        closes: "",
+      },
+      {
+        ...entries[0]!,
+        key: "corrupt-invalid",
+        first_seen: "not-a-date",
+        closes: "",
+      },
+    ];
+    const merged = mergeFeed(corruptPrior, [], now);
+    assert.deepEqual(merged, []);
+  });
 });

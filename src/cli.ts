@@ -14,7 +14,7 @@ import {
   type LogLevel,
   type RuntimeSettings,
 } from "./models.js";
-import { executeRun, executeTelegramTest } from "./pipeline.js";
+import { executeRun, executeTelegramTest, type RunSummary } from "./pipeline.js";
 import { availableScraperNames, resolveScraperNames } from "./scrapers/index.js";
 
 export interface ParsedCliArgs {
@@ -121,8 +121,11 @@ export function settingsFromArgs(args: ParsedCliArgs, env: NodeJS.ProcessEnv = p
   const disabledNames = splitCsv([env.TENDER_DISABLED_SCRAPERS, ...args.disableScraper]);
   const dryRun = args.dryRun || parseBool(env.TENDER_DRY_RUN, false);
   let telegramEnabled = parseBool(env.TENDER_TELEGRAM_ENABLED, true);
-  if (args.telegramTest) telegramEnabled = true;
-  if (args.noTelegram || dryRun) telegramEnabled = false;
+  if (args.telegramTest) {
+    telegramEnabled = !args.noTelegram;
+  } else if (args.noTelegram || dryRun) {
+    telegramEnabled = false;
+  }
 
   const outputDir = path.resolve(args.outputDir || env.TENDER_OUTPUT_DIR || DEFAULT_OUTPUT_DIR);
   const seenDbPath = path.resolve(args.seenDb || env.TENDER_SEEN_DB_PATH || path.join(outputDir, "seen_tenders.db"));
@@ -154,6 +157,16 @@ export function settingsFromArgs(args: ParsedCliArgs, env: NodeJS.ProcessEnv = p
   return settings;
 }
 
+export function determineExitCode(summary: RunSummary, settings: RuntimeSettings): number {
+  const enabledScrapers = summary.scrapers.filter((s) => !s.disabled);
+  const allScrapersFailed =
+    enabledScrapers.length > 0 &&
+    enabledScrapers.every((s) => s.status === "failed" || (s.status === "partial_failure" && s.raw_count === 0));
+  const feedFailed = Boolean(settings.feedPath && !settings.dryRun && !summary.feed?.written);
+  const telegramFailed = Boolean(settings.telegramEnabled && summary.totals.matched > 0 && !summary.telegram.sent);
+  return allScrapersFailed || feedFailed || telegramFailed ? 1 : 0;
+}
+
 export async function runCli(argv: readonly string[] = process.argv.slice(2)): Promise<number> {
   loadDotEnv();
   let args: ParsedCliArgs;
@@ -183,8 +196,8 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
       logger.info(`Purged ${count} old dedup records from ${settings.seenDbPath}`);
       return 0;
     }
-    await executeRun(settings, { logger });
-    return 0;
+    const summary = await executeRun(settings, { logger });
+    return determineExitCode(summary, settings);
   } finally {
     closeLogging();
   }

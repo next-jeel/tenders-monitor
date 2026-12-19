@@ -70,27 +70,34 @@ export class BidDetailScraper extends BaseScraper {
 
   async scrape(ctx: ScraperContext = {}): Promise<Tender[]> {
     const log = ctx.logger ?? this.log();
-    const pageResults = await runWithConcurrency(this.listingPages, this.maxConcurrency, async ({ sector, url }) => {
-      try {
-        const response = await safeFetchText(url, {
-          allowedHosts: this.allowedHosts,
-          headers: { Accept: "text/html,application/xhtml+xml,*/*;q=0.8" },
-          timeoutMs: 15_000,
-          logger: log,
-          fetchImpl: ctx.fetchImpl,
-          sleepImpl: ctx.sleepImpl,
-        });
-        return this.parsePage(response.text, sector);
-      } catch (err) {
-        log.error(`Failed to fetch BidDetail ${sector}: ${String(err)}`);
-        this.recordRunError(`Failed to fetch BidDetail ${sector}`, err);
-        return [] as Tender[];
-      }
-    });
+    const pageResults = await runWithConcurrency(
+      this.listingPages,
+      this.maxConcurrency,
+      async ({ sector, url }) => {
+        try {
+          const response = await safeFetchText(url, {
+            allowedHosts: this.allowedHosts,
+            headers: { Accept: "text/html,application/xhtml+xml,*/*;q=0.8" },
+            timeoutMs: 15_000,
+            logger: log,
+            fetchImpl: ctx.fetchImpl,
+            sleepImpl: ctx.sleepImpl,
+            signal: ctx.signal,
+          });
+          return this.parsePage(response.text, sector);
+        } catch (err) {
+          log.error(`Failed to fetch BidDetail ${sector}: ${String(err)}`);
+          this.recordRunError(`Failed to fetch BidDetail ${sector}`, err);
+          return [] as Tender[];
+        }
+      },
+      ctx.signal,
+    );
 
     const tenders: Tender[] = [];
     const seen = new Set<string>();
     for (const batch of pageResults) {
+      if (!batch) continue;
       for (const tender of batch) {
         const key = tender.refNumber || tender.link || tender.title;
         if (seen.has(key)) continue;

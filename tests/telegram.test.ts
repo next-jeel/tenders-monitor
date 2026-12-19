@@ -188,4 +188,60 @@ describe("telegram notifier", () => {
     assert.ok(!combinedLogs.includes(secret), "Bot token leaked into logs");
     assert.ok(combinedLogs.includes("[REDACTED]"));
   });
+
+  it("clips oversized fields so a single tender never exceeds 4096 chars and rejects HTTP 200 ok=false", async () => {
+    const hugeRow = makeRow({
+      site: "S".repeat(500),
+      title: 'EV "charger" & <station> '.repeat(250),
+      refNumber: "R".repeat(4200),
+      link: "https://tenders.etimad.sa/" + "a".repeat(4200),
+      description: "<script>".repeat(500),
+    });
+
+    const chunks = buildMessages([hugeRow], "2026-12-19");
+    assert.ok(chunks.length >= 1);
+    for (const chunk of chunks) {
+      assert.ok(chunk.length <= 4096, `Single-item chunk exceeded 4096 chars: ${chunk.length}`);
+    }
+
+    const okFalse = await sendTelegramAlert([makeRow()], "2026-12-19", {
+      botToken: "123:tok",
+      chatId: "456",
+      fetchImpl: async () => new Response('{"ok":false,"description":"Bad Request"}', { status: 200 }),
+    });
+    assert.equal(okFalse, false, "HTTP 200 with ok=false must return false");
+
+    const invalidJson = await sendTelegramAlert([makeRow()], "2026-12-19", {
+      botToken: "123:tok",
+      chatId: "456",
+      fetchImpl: async () => new Response("<html>not json</html>", { status: 200 }),
+    });
+    assert.equal(invalidJson, false, "HTTP 200 with non-JSON body must return false");
+
+    // Partial chunk delivery tracks delivered chunk-1 tenders while excluding chunk-2 failed tenders.
+    const { sendTelegramAlertDetailed } = await import("../src/telegram.js");
+    const rows = Array.from({ length: 28 }, (_, i) =>
+      makeRow({
+        refNumber: `PARTIAL-${i}`,
+        title: `Supply and installation of EV DC fast charging station site ${i} with civil works`,
+        description: "A".repeat(160),
+      }),
+    );
+    let calls = 0;
+    const detailed = await sendTelegramAlertDetailed(rows, "2026-12-19", {
+      botToken: "123:tok",
+      chatId: "456",
+      sleepImpl: async () => {},
+      fetchImpl: async () => {
+        calls += 1;
+        return new Response(calls === 1 ? '{"ok":true}' : '{"ok":false}', { status: calls === 1 ? 200 : 400 });
+      },
+    });
+    assert.equal(detailed.allSent, false);
+    assert.equal(detailed.sentCount, 1);
+    assert.ok(detailed.totalChunks >= 2);
+    assert.ok(detailed.deliveredTenders.length > 0 && detailed.deliveredTenders.length < rows.length);
+    assert.equal(detailed.deliveredTenders[0]!.refNumber, "PARTIAL-0");
+    assert.ok(!detailed.deliveredTenders.some((t) => t.refNumber === "PARTIAL-27"));
+  });
 });

@@ -62,16 +62,17 @@ const ARABIC_DIGIT_MAP: Record<string, string> = {
 
 const ARABIC_DIGIT_RE = /[٠-٩]/g;
 const ARABIC_MONTH_RE = new RegExp(Object.keys(ARABIC_MONTHS).join("|"), "g");
-const AR_AM_RE = /(\d{1,2}:\d{2})\s*ص\.?/g;
-const AR_PM_RE = /(\d{1,2}:\d{2})\s*م\.?/g;
+const AR_AM_RE = /(\d{1,2}:\d{2}(?::\d{2})?)\s*ص\.?/g;
+const AR_PM_RE = /(\d{1,2}:\d{2}(?::\d{2})?)\s*م\.?/g;
 const HIJRI_SUFFIX_RE = /(?<=\d)\s*(?:هـ|ه)(?=\s|$)/gi;
 const GREG_SUFFIX_RE = /(?<=\d{4})\s*م\.?(?=\s|$)/g;
-const AR_DAY_RE = /(?:الأحد|الاثنين|الثلاثاء|الأربعاء|الخميس|الجمعة|السبت)/g;
+const AR_DAY_RE = /(?:ال[أإا]حد|ال[أإا]ثنين|الثلاثاء|ال[أإا]ربعاء|الخميس|الجمع[ةه]|السبت)\s*[,،]?/g;
 const WS_RE = /\s+/g;
 
 const ISO_DT_RE =
   /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$/i;
-const YMD_RE = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/;
+const YMD_RE =
+  /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[\sT]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(AM|PM))?)?$/i;
 const NUMERIC_DMY_RE =
   /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(AM|PM))?)?$/i;
 const MONTH_DAY_YEAR_RE =
@@ -141,6 +142,7 @@ export function parseDate(dateStr: string | null | undefined, options?: { allowA
     cleaned = cleaned.replace(HIJRI_SUFFIX_RE, "");
     cleaned = cleaned.replace(GREG_SUFFIX_RE, "");
     cleaned = cleaned.replace(AR_DAY_RE, "");
+    cleaned = cleaned.replace(/،/g, ",");
   }
   cleaned = cleaned.replace(WS_RE, " ").trim();
   if (!cleaned) return null;
@@ -169,11 +171,13 @@ export function parseDate(dateStr: string | null | undefined, options?: { allowA
   if (ymdMatch) {
     const year = Number(ymdMatch[1]);
     if (year < 1900) return null;
+    const hour = applyMeridiem(Number(ymdMatch[4] ?? 0), ymdMatch[7]);
+    if (hour === null) return null;
     return buildKsaDate(
       year,
       Number(ymdMatch[2]),
       Number(ymdMatch[3]),
-      Number(ymdMatch[4] ?? 0),
+      hour,
       Number(ymdMatch[5] ?? 0),
       Number(ymdMatch[6] ?? 0),
     );
@@ -201,19 +205,23 @@ export function parseDate(dateStr: string | null | undefined, options?: { allowA
 
   const mdyMatch = MONTH_DAY_YEAR_RE.exec(cleaned);
   if (mdyMatch) {
+    const year = Number(mdyMatch[3]);
+    if (year < 1900) return null;
     const month = ENGLISH_MONTHS[mdyMatch[1]!.toLowerCase()];
     const hour = applyMeridiem(Number(mdyMatch[4] ?? 0), mdyMatch[7]);
     if (month && hour !== null) {
-      return buildKsaDate(Number(mdyMatch[3]), month, Number(mdyMatch[2]), hour, Number(mdyMatch[5] ?? 0), Number(mdyMatch[6] ?? 0));
+      return buildKsaDate(year, month, Number(mdyMatch[2]), hour, Number(mdyMatch[5] ?? 0), Number(mdyMatch[6] ?? 0));
     }
   }
 
   const dmyMatch = DAY_MONTH_YEAR_RE.exec(cleaned);
   if (dmyMatch) {
+    const year = Number(dmyMatch[3]);
+    if (year < 1900) return null;
     const month = ENGLISH_MONTHS[dmyMatch[2]!.toLowerCase()];
     const hour = applyMeridiem(Number(dmyMatch[4] ?? 0), dmyMatch[7]);
     if (month && hour !== null) {
-      return buildKsaDate(Number(dmyMatch[3]), month, Number(dmyMatch[1]), hour, Number(dmyMatch[5] ?? 0), Number(dmyMatch[6] ?? 0));
+      return buildKsaDate(year, month, Number(dmyMatch[1]), hour, Number(dmyMatch[5] ?? 0), Number(dmyMatch[6] ?? 0));
     }
   }
 

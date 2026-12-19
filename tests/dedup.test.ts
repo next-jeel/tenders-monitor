@@ -101,4 +101,25 @@ describe("DedupStore (node:sqlite)", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("returns actual SQLite changes from markSeenMany when duplicates or already-seen items are passed", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dedup-changes-"));
+    try {
+      const store = new DedupStore(path.join(tmpDir, "seen.db"));
+      const inserted = store.markSeenMany([
+        ["Etimad", "EV charger tender", "REF-1"],
+        ["Etimad", "EV charger tender", "REF-1"],
+        ["Etimad", "EV charger tender 2", "REF-2"],
+      ]);
+      assert.equal(inserted, 2);
+
+      const repeatInserted = store.markSeenMany([
+        ["Etimad", "EV charger tender", "REF-1"],
+        ["Etimad", "EV charger tender 3", "REF-3"],
+      ]);
+      assert.equal(repeatInserted, 1);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

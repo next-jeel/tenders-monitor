@@ -70,6 +70,7 @@ export class KSAGateScraper extends BaseScraper {
         logger: log,
         fetchImpl: ctx.fetchImpl,
         sleepImpl: ctx.sleepImpl,
+        signal: ctx.signal,
       });
 
       const parsed = JSON.parse(response.text) as { records?: unknown };
@@ -79,9 +80,14 @@ export class KSAGateScraper extends BaseScraper {
       }
 
       const tenders: Tender[] = [];
+      const seen = new Set<string>();
       for (const row of parsed.records) {
         const tender = this.parseRecord(row);
-        if (tender) tenders.push(tender);
+        if (!tender) continue;
+        const dedupKey = tender.refNumber || tender.link || tender.title;
+        if (seen.has(dedupKey)) continue;
+        seen.add(dedupKey);
+        tenders.push(tender);
       }
 
       log.info(`KSATendersGate total: ${tenders.length} tenders scraped`);

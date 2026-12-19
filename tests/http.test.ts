@@ -484,5 +484,98 @@ describe("safeFetchText against real local HTTP server", () => {
         return true;
       },
     );
+
+    // Redact secret recursively inside err.cause and in returned result.url.
+    await assert.rejects(
+      () =>
+        safeFetchText(`https://api.telegram.org/bot${secret}/sendMessage`, {
+          allowedHosts: ["api.telegram.org"],
+          maxAttempts: 1,
+          secretToRedact: secret,
+          fetchImpl: async (input) => {
+            const inner = new Error(`connect ECONNREFUSED ${String(input)}`);
+            throw new TypeError("fetch failed", { cause: inner });
+          },
+        }),
+      (err: unknown) => {
+        assert.ok(err instanceof Error);
+        assert.equal(err.name, "TypeError");
+        assert.ok(err.cause instanceof Error);
+        assert.ok(!err.cause.message.includes(secret), "Secret leaked in err.cause");
+        assert.ok(err.cause.message.includes("[REDACTED]"));
+        return true;
+      },
+    );
+
+    const okResult = await safeFetchText(`https://api.telegram.org/bot${secret}/sendMessage`, {
+      allowedHosts: ["api.telegram.org"],
+      maxAttempts: 1,
+      secretToRedact: secret,
+      fetchImpl: async () => new Response('{"ok":true}', { status: 200 }),
+    });
+    assert.ok(!okResult.url.includes(secret), "Secret leaked in result.url");
+    assert.ok(okResult.url.includes("[REDACTED]"));
+  });
+
+  it("blocks non-443 ports and userinfo, fails fast on malformed Location redirect, and handles CookieJar Max-Age=0/Expires/scoping", async () => {
+    for (const unsafeUrl of [
+      "https://allowed.test:8443/internal",
+      "https://user:pass@allowed.test/path",
+      "https://user@allowed.test/path",
+    ]) {
+      await assert.rejects(
+        () =>
+          safeFetchText(unsafeUrl, {
+            allowedHosts: ["allowed.test"],
+            maxAttempts: 3,
+            fetchImpl: async () => {
+              throw new Error("should not reach fetchImpl");
+            },
+          }),
+        UnsafeUrlError,
+        `Expected UnsafeUrlError for ${unsafeUrl}`,
+      );
+    }
+
+    let malformedHits = 0;
+    await assert.rejects(
+      () =>
+        safeFetchText("https://allowed.test/bad-redirect", {
+          allowedHosts: ["allowed.test"],
+          maxAttempts: 3,
+          sleepImpl: async () => {},
+          fetchImpl: async () => {
+            malformedHits += 1;
+            return new Response(null, { status: 302, headers: { Location: "http://[::1" } });
+          },
+        }),
+      UnsafeUrlError,
+    );
+    assert.equal(malformedHits, 1, "Malformed Location should fail fast without retrying 3x");
+
+    const jar = new CookieJar();
+    const hSet = new Headers();
+    hSet.append("set-cookie", "SESSION=abc; Path=/");
+    hSet.append("set-cookie", "ADMIN=xyz; Path=/admin");
+    hSet.append("set-cookie", "TEMP=1; Path=/");
+    jar.storeFromHeaders(hSet);
+    assert.ok(jar.toHeader().includes("SESSION=abc"));
+
+    const hDel = new Headers();
+    hDel.append("set-cookie", "SESSION=; Max-Age=0; Path=/");
+    hDel.append("set-cookie", "TEMP=1; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/");
+    jar.storeFromHeaders(hDel);
+    assert.ok(!jar.toHeader().includes("SESSION="), `Expected SESSION deleted, got: ${jar.toHeader()}`);
+    assert.ok(!jar.toHeader().includes("TEMP="), `Expected TEMP deleted, got: ${jar.toHeader()}`);
+
+    // Domain and path scoping
+    const scopedJar = new CookieJar();
+    const hScoped = new Headers();
+    hScoped.append("set-cookie", "ADM=1; Path=/admin");
+    hScoped.append("set-cookie", "EVIL=1; Domain=other.test; Path=/");
+    scopedJar.storeFromHeaders(hScoped, new URL("https://allowed.test/admin/login"));
+    assert.equal(scopedJar.toHeader(new URL("https://allowed.test/admin/panel")), "ADM=1");
+    assert.equal(scopedJar.toHeader(new URL("https://allowed.test/public")), "");
+    assert.equal(scopedJar.toHeader(new URL("https://other.test/")), "");
   });
 });

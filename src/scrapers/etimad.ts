@@ -134,8 +134,8 @@ export class EtimadScraper extends BaseScraper {
 
   private rateLimitWaitMs(headers: Headers, nowMs: number): number {
     const remainingRaw = headers.get("x-rate-limit-remaining");
-    if (remainingRaw === null) return this.normalBreatherMs;
-    const remaining = Number(remainingRaw);
+    if (remainingRaw === null || remainingRaw.trim() === "") return this.normalBreatherMs;
+    const remaining = Number(remainingRaw.trim());
     if (!Number.isFinite(remaining)) return this.normalBreatherMs;
     if (remaining > this.lowQuotaThreshold) return this.normalBreatherMs;
 
@@ -150,9 +150,31 @@ export class EtimadScraper extends BaseScraper {
     return 60_000;
   }
 
+  private sleepWithSignal(
+    ms: number,
+    ctx: ScraperContext,
+  ): Promise<void> {
+    if (ctx.sleepImpl) return ctx.sleepImpl(ms);
+    const signal = ctx.signal;
+    if (signal?.aborted) {
+      return Promise.reject(signal.reason ?? new Error("Aborted"));
+    }
+    return new Promise<void>((resolve, reject) => {
+      const onAbort = (): void => {
+        clearTimeout(timer);
+        reject(signal?.reason ?? new Error("Aborted"));
+      };
+      const timer = setTimeout(() => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      }, ms);
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+
   async scrape(ctx: ScraperContext = {}): Promise<Tender[]> {
     const log = ctx.logger ?? this.log();
-    const sleep = ctx.sleepImpl ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+    const sleep = (ms: number): Promise<void> => this.sleepWithSignal(ms, ctx);
     const nowFn = ctx.now ?? (() => new Date());
     const oldestWantedMs = nowFn().getTime() - this.lookbackHours * 3600 * 1000;
 
@@ -160,8 +182,20 @@ export class EtimadScraper extends BaseScraper {
     const tenders: Tender[] = [];
     const seen = new Set<string>();
     let reachedLookback = false;
+    let consecutiveMostlyOldPages = 0;
 
     for (let pageNum = 1; pageNum <= this.apiMaxPages; pageNum += 1) {
+      if (ctx.signal?.aborted) {
+        const reason = ctx.signal.reason ?? new Error("Aborted");
+        if (tenders.length > 0) {
+          this.recordRunError(`Etimad JSON list stopped at page ${pageNum} (${tenders.length} tenders read)`, reason);
+        } else {
+          this.recordRunError(`Etimad JSON list failed on page ${pageNum}`, reason);
+        }
+        reachedLookback = true;
+        break;
+      }
+
       const url = `${this.apiUrl}?PageSize=${this.apiPageSize}&PageNumber=${pageNum}`;
       let responseText: string;
       let responseHeaders: Headers;
@@ -200,6 +234,9 @@ export class EtimadScraper extends BaseScraper {
       }
 
       let oldestMs: number | null = null;
+      let newestMs: number | null = null;
+      let datedOnPage = 0;
+      let oldOnPage = 0;
       let parsedOnPage = 0;
       for (const record of records) {
         const tender = this.parseApiRecord(record);
@@ -207,7 +244,10 @@ export class EtimadScraper extends BaseScraper {
         parsedOnPage += 1;
         if (tender.publishDate) {
           const ms = tender.publishDate.getTime();
+          datedOnPage += 1;
+          if (ms < oldestWantedMs) oldOnPage += 1;
           if (oldestMs === null || ms < oldestMs) oldestMs = ms;
+          if (newestMs === null || ms > newestMs) newestMs = ms;
         }
         const key = tender.rawData.etimad_tender_id || tender.link;
         if (seen.has(key)) continue;
@@ -226,7 +266,15 @@ export class EtimadScraper extends BaseScraper {
       log.info(
         `Etimad JSON page ${pageNum}: ${records.length} records (oldest ${oldestMs ? new Date(oldestMs).toISOString() : "unknown"})`,
       );
-      if (oldestMs !== null && oldestMs < oldestWantedMs) {
+      // Stop when an entire page is older than lookback, or 2 consecutive pages are >=80% older
+      // (resilient against a single out-of-order older record mixed into page 1).
+      const entirePageOld = datedOnPage > 0 && newestMs !== null && newestMs < oldestWantedMs;
+      if (datedOnPage > 0 && oldOnPage / datedOnPage >= 0.8) {
+        consecutiveMostlyOldPages += 1;
+      } else {
+        consecutiveMostlyOldPages = 0;
+      }
+      if (entirePageOld || consecutiveMostlyOldPages >= 2) {
         reachedLookback = true;
         break;
       }
@@ -237,7 +285,18 @@ export class EtimadScraper extends BaseScraper {
           if (waitMs > this.normalBreatherMs) {
             log.warning(`Etimad rate-limit bucket nearly empty; waiting ${(waitMs / 1000).toFixed(1)}s before page ${pageNum + 1}`);
           }
-          await sleep(waitMs);
+          try {
+            await sleep(waitMs);
+          } catch (err) {
+            this.recordRunError(
+              tenders.length > 0
+                ? `Etimad JSON list stopped at page ${pageNum + 1} (${tenders.length} tenders read)`
+                : `Etimad JSON list failed before page ${pageNum + 1}`,
+              err,
+            );
+            reachedLookback = true;
+            break;
+          }
         }
       }
     }
@@ -280,8 +339,12 @@ export class EtimadScraper extends BaseScraper {
           logger: log,
           fetchImpl: ctx.fetchImpl,
           sleepImpl: sleep,
+          signal: ctx.signal,
         });
       } catch (err) {
+        if (ctx.signal?.aborted) {
+          throw err;
+        }
         if (err instanceof HttpStatusError && err.status === 429 && rateLimitRetries < rateLimitBackoffs.length) {
           const resetHeader = err.headers.get("x-rate-limit-reset");
           let waitMs = rateLimitBackoffs[rateLimitRetries]!;
