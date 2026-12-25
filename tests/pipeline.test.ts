@@ -208,7 +208,7 @@ describe("pipeline filtering, CSV, concurrency, and execution lifecycle", () => 
       readonly baseUrl = "https://hung.test";
       readonly allowedHosts = ["hung.test"];
       async scrape() {
-        await new Promise((r) => setTimeout(r, 5000));
+        await new Promise((r) => setTimeout(r, 5000).unref());
         return [];
       }
     }
