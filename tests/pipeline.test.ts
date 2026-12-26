@@ -524,11 +524,16 @@ describe("pipeline filtering, CSV, concurrency, and execution lifecycle", () => 
     }
   });
 
-  it("strips HTML tags before decoding entities in cleanTitle so escaped angle brackets are preserved", () => {
+  it("strips HTML tags before decoding entities in cleanTitle so escaped angle brackets and literal comparisons are preserved", () => {
     assert.equal(cleanTitle("EV &lt;Repair&gt; station"), "EV <Repair> station");
     assert.equal(
       cleanTitle("<b>EV</b> &lt;Repair&gt; <span>station</span> &amp; ##qty 10## , , parts"),
       "EV <Repair> station &, parts",
+    );
+    assert.equal(cleanTitle("EV <5 &gt; 2 charging <b>station</b>"), "EV <5 > 2 charging station");
+    assert.equal(
+      cleanTitle("EV < 50kW &lt;Repair&gt; <!-- note --> <br/> <span>station</span>"),
+      "EV < 50kW <Repair> station",
     );
     assert.equal(cleanTitle("EV &#60;Fast&#62; &#99999999; charger"), "EV <Fast> &#99999999; charger");
     assert.equal(cleanTitle("<div>  EV charging station  </div>", 15), "EV charging...");
