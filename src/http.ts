@@ -523,7 +523,8 @@ export async function runWithConcurrency<T, R>(
   worker: (item: T, index: number) => Promise<R>,
   signal?: AbortSignal,
 ): Promise<R[]> {
-  const results = new Array<R>(items.length);
+  if (items.length === 0 || signal?.aborted) return [];
+  const slots: Array<{ value: R } | undefined> = new Array(items.length);
   let nextIndex = 0;
   const concurrency = Math.max(1, Math.min(limit, items.length));
 
@@ -532,10 +533,18 @@ export async function runWithConcurrency<T, R>(
       if (signal?.aborted) break;
       const current = nextIndex;
       nextIndex += 1;
-      results[current] = await worker(items[current]!, current);
+      slots[current] = { value: await worker(items[current]!, current) };
     }
   }
 
   await Promise.all(Array.from({ length: concurrency }, () => loop()));
+
+  const results: R[] = [];
+  for (let i = 0; i < slots.length; i += 1) {
+    const slot = slots[i];
+    if (slot !== undefined) {
+      results.push(slot.value);
+    }
+  }
   return results;
 }

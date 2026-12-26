@@ -22,7 +22,7 @@ import {
   type TenderRow,
 } from "./models.js";
 import { availableScraperNames, buildScrapers } from "./scrapers/index.js";
-import { decodeHtmlEntities, type BaseScraper, type ScraperContext } from "./scrapers/base.js";
+import { stripHtml, type BaseScraper, type ScraperContext } from "./scrapers/base.js";
 import {
   sendTelegramAlertDetailed,
   sendTelegramTestMessage,
@@ -32,7 +32,6 @@ import {
 
 const DEFAULT_SCRAPER_TIMEOUT_MS = 180_000;
 const TIMEOUT_UNWIND_GRACE_MS = 25;
-const HTML_TAG_RE = /<[^>]+>/g;
 const QTY_TAG_RE = /##[^#]*##/g;
 const MULTI_COMMA_RE = /\s*,\s*,+/g;
 const WS_RE = /\s+/g;
@@ -73,8 +72,7 @@ export interface RunSummary {
 }
 
 export function cleanTitle(raw: string, maxLen = 120): string {
-  let text = decodeHtmlEntities(raw);
-  text = text.replace(HTML_TAG_RE, " ");
+  let text = stripHtml(raw);
   text = text.replace(QTY_TAG_RE, "");
   text = text.replace(MULTI_COMMA_RE, ",");
   text = text.replace(WS_RE, " ").trim();
