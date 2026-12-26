@@ -1,0 +1,107 @@
+{
+ "version": 1,
+ "generated_at": "2026-12-26T18:51:21.675Z",
+ "status": "ok",
+ "sources": [
+  {
+   "site": "BidDetail",
+   "status": "ok",
+   "raw_count": 46,
+   "matched_count": 0,
+   "error": ""
+  },
+  {
+   "site": "Etimad",
+   "status": "ok",
+   "raw_count": 168,
+   "matched_count": 0,
+   "error": ""
+  },
+  {
+   "site": "GlobalTenders",
+   "status": "ok",
+   "raw_count": 93,
+   "matched_count": 0,
+   "error": ""
+  },
+  {
+   "site": "KSATendersGate",
+   "status": "ok",
+   "raw_count": 2267,
+   "matched_count": 0,
+   "error": ""
+  },
+  {
+   "site": "NextBidSA",
+   "status": "ok",
+   "raw_count": 133,
+   "matched_count": 0,
+   "error": ""
+  },
+  {
+   "site": "SAMGov",
+   "status": "ok",
+   "raw_count": 7,
+   "matched_count": 0,
+   "error": ""
+  },
+  {
+   "site": "TenderSA",
+   "status": "ok",
+   "raw_count": 10,
+   "matched_count": 0,
+   "error": ""
+  },
+  {
+   "site": "TendersInfo",
+   "status": "ok",
+   "raw_count": 250,
+   "matched_count": 0,
+   "error": ""
+  },
+  {
+   "site": "TendersOnTime",
+   "status": "ok",
+   "raw_count": 100,
+   "matched_count": 0,
+   "error": ""
+  }
+ ],
+ "tenders": [
+  {
+   "key": "Etimad:261239003972",
+   "site": "Etimad",
+   "ref": "261239003972",
+   "title": "توريد مولدات كهربائية مركز التموين البحري بالاسطول الشرقي",
+   "link": "https://tenders.etimad.sa/Tender/DetailsForVisitor?STenderId=lZIyoxDlN4D4*@@**0I7PSEndg==",
+   "published": "2026-12-17T15:58:10+03:00",
+   "closes": "2027-01-01T09:59:00+03:00",
+   "company": "EVS",
+   "keywords": "قطع غيار",
+   "agency": "القوات البحرية",
+   "activity": "تجارة قطع الغيار الجديدة",
+   "description": "القوات البحرية | مركز التموين البحري بالاسطول الشرقي | تجارة قطع الغيار الجديدة | منافسة عامة",
+   "first_seen": "2026-12-17T18:53:29.232819+03:00",
+   "tender_type": "منافسة عامة",
+   "questions_by": "2026-12-31T15:58:10+03:00",
+   "opens": "2027-01-02T10:00:00+03:00",
+   "documents_price": 500,
+   "branch": "مركز التموين البحري بالاسطول الشرقي"
+  },
+  {
+   "key": "KSATendersGate:https://ksatendersgate.com/tenders/h-ah-hr422309-supply-of-wall-mounted-charging-stations-with-integrated-charging-cables-in-the-rest-area-of-king-abdulaziz-hospital-in-al-ahsa-affiliated-with-the-ministry-of-nationa/",
+   "site": "KSATendersGate",
+   "ref": "",
+   "title": "H-AH-HR422309 Supply of wall-mounted charging stations with integrated charging cables in the rest area of ​​King Abdulaziz Hospital in Al-Ahsa, affiliated with the Ministry of National Guard Health Affairs",
+   "link": "https://ksatendersgate.com/tenders/h-ah-hr422309-supply-of-wall-mounted-charging-stations-with-integrated-charging-cables-in-the-rest-area-of-king-abdulaziz-hospital-in-al-ahsa-affiliated-with-the-ministry-of-nationa/",
+   "published": "2026-10-11T10:46:23+03:00",
+   "closes": "",
+   "company": "Climatech",
+   "keywords": "charging station",
+   "agency": "",
+   "activity": "",
+   "description": "",
+   "first_seen": "2026-10-29T18:06:57.526693+03:00"
+  }
+ ]
+}
