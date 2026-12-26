@@ -2,7 +2,7 @@ import type { FetchLike } from "../http.js";
 import { createLogger, type Logger } from "../logger.js";
 import type { Tender } from "../models.js";
 
-const HTML_TAG_RE = /<[^>]+>/g;
+const HTML_TAG_RE = /<(?:!--[^<>]*--|\/?[A-Za-z][A-Za-z0-9:-]*(?:\s[^<>]*|\/)?|![A-Za-z][^<>]*|\?[^<>]*\?)>/g;
 const WS_RE = /\s+/g;
 
 const NAMED_ENTITIES: Record<string, string> = {

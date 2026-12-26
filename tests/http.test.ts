@@ -9,6 +9,7 @@ import {
   ResponseTooLargeError,
   TooManyRedirectsError,
   UnsafeUrlError,
+  runWithConcurrency,
   safeFetchText,
   type FetchLike,
 } from "../src/http.js";
@@ -577,5 +578,96 @@ describe("safeFetchText against real local HTTP server", () => {
     assert.equal(scopedJar.toHeader(new URL("https://allowed.test/admin/panel")), "ADM=1");
     assert.equal(scopedJar.toHeader(new URL("https://allowed.test/public")), "");
     assert.equal(scopedJar.toHeader(new URL("https://other.test/")), "");
+  });
+});
+
+describe("runWithConcurrency", () => {
+  it("preserves deterministic input order, enforces concurrency limit, and keeps legitimate undefined results", async () => {
+    assert.deepEqual(
+      await runWithConcurrency([], 3, async () => "unused"),
+      [],
+    );
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+
+    const ordered = await runWithConcurrency([10, 20, 30, 40], 2, async (item, index) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        if (index === 0) {
+          await firstGate;
+        } else if (index === 1) {
+          releaseFirst();
+        }
+        return item * 10;
+      } finally {
+        inFlight -= 1;
+      }
+    });
+
+    assert.equal(maxInFlight, 2);
+    assert.deepEqual(ordered, [100, 200, 300, 400]);
+
+    const withUndefined = await runWithConcurrency([1, 2, 3], 2, async (item) => (item === 2 ? undefined : item));
+    assert.deepEqual(withUndefined, [1, undefined, 3]);
+    assert.equal(withUndefined.length, 3);
+    assert.equal(1 in withUndefined, true);
+  });
+
+  it("returns a dense partial R[] without sparse undefined holes on pre-aborted or mid-flight AbortSignal", async () => {
+    const preAborted = new AbortController();
+    preAborted.abort(new Error("already aborted"));
+    let preAbortedCalls = 0;
+    const preResult = await runWithConcurrency(
+      ["a", "b", "c"],
+      2,
+      async (item) => {
+        preAbortedCalls += 1;
+        return item;
+      },
+      preAborted.signal,
+    );
+    assert.equal(preAbortedCalls, 0);
+    assert.deepEqual(preResult, []);
+
+    const controller = new AbortController();
+    const started: string[] = [];
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+
+    const partial = await runWithConcurrency(
+      ["a", "b", "c", "d", "e"],
+      2,
+      async (item) => {
+        started.push(item);
+        if (item === "a") {
+          await firstGate;
+          return `res:${item}`;
+        }
+        if (item === "b") {
+          controller.abort(new Error("stop after in-flight"));
+          releaseFirst();
+          return `res:${item}`;
+        }
+        return `res:${item}`;
+      },
+      controller.signal,
+    );
+
+    assert.deepEqual(started, ["a", "b"]);
+    assert.deepEqual(partial, ["res:a", "res:b"]);
+    assert.equal(partial.length, 2);
+    assert.deepEqual(Object.keys(partial), ["0", "1"]);
+    for (let i = 0; i < partial.length; i += 1) {
+      assert.equal(i in partial, true);
+      assert.notEqual(partial[i], undefined);
+    }
   });
 });

@@ -7,7 +7,7 @@ import { parseCliArgs, settingsFromArgs } from "../src/cli.js";
 import { csvSafeValue, writeCsv } from "../src/csv.js";
 import { DedupStore } from "../src/dedup.js";
 import { PROJECT_ROOT, type RuntimeSettings, type ScraperRunStats, type Tender, type TenderRow } from "../src/models.js";
-import { executeRun, executeTelegramTest, partitionTenders, runScrapers } from "../src/pipeline.js";
+import { cleanTitle, executeRun, executeTelegramTest, partitionTenders, runScrapers } from "../src/pipeline.js";
 import { BaseScraper } from "../src/scrapers/base.js";
 
 function evTender(ref: string, overrides: Partial<Tender> = {}): Tender {
@@ -522,5 +522,27 @@ describe("pipeline filtering, CSV, concurrency, and execution lifecycle", () => 
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it("strips HTML tags before decoding entities in cleanTitle so escaped angle brackets and literal comparisons are preserved", () => {
+    assert.equal(cleanTitle("EV &lt;Repair&gt; station"), "EV <Repair> station");
+    assert.equal(
+      cleanTitle("<b>EV</b> &lt;Repair&gt; <span>station</span> &amp; ##qty 10## , , parts"),
+      "EV <Repair> station &, parts",
+    );
+    assert.equal(cleanTitle("EV <5 &gt; 2 charging <b>station</b>"), "EV <5 > 2 charging station");
+    assert.equal(
+      cleanTitle("EV < 50kW &lt;Repair&gt; <!-- note --> <br/> <span>station</span>"),
+      "EV < 50kW <Repair> station",
+    );
+    assert.equal(cleanTitle("EV &#60;Fast&#62; &#99999999; charger"), "EV <Fast> &#99999999; charger");
+    assert.equal(cleanTitle("<div>  EV charging station  </div>", 15), "EV charging...");
+
+    const { matched } = partitionTenders(
+      [evTender("ENT-1", { title: "<b>EV</b> &lt;Repair&gt; charger" })],
+      { useDedup: false },
+    );
+    assert.equal(matched.length, 1);
+    assert.equal(matched[0]!.title, "EV <Repair> charger");
   });
 });
